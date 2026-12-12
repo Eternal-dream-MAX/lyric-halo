@@ -46,48 +46,11 @@ const state = {
   ],
 };
 
+// Keep both views inert until the host selects one.
+const views = document.getElementById('views').content;
 const el = {
   body: document.body,
-  ambientView: document.getElementById('ambientView'),
-  ambientStage: document.getElementById('ambientStage'),
-  ambientCard: document.getElementById('ambientCard'),
-  ambientCover: document.getElementById('ambientCover'),
-  ambientTitle: document.getElementById('ambientTitle'),
-  ambientSub: document.getElementById('ambientSub'),
-  ambientCur: document.getElementById('ambientCur'),
-  ambientTr: document.getElementById('ambientTr'),
-  ambientNext: document.getElementById('ambientNext'),
-  ambientBar: document.getElementById('ambientBar'),
-  ambientTime: document.getElementById('ambientTime'),
-  player: document.getElementById('player'),
-  tuneCover: document.getElementById('tuneCover'),
-  tuneTitle: document.getElementById('tuneTitle'),
-  tuneSub: document.getElementById('tuneSub'),
-  tuneCur: document.getElementById('tuneCur'),
-  tuneTr: document.getElementById('tuneTr'),
-  tuneNext: document.getElementById('tuneNext'),
-  tuneBar: document.getElementById('tuneBar'),
-  refreshBtn: document.getElementById('refreshBtn'),
-  notice: document.getElementById('notice'),
-  visibilityBtn: document.getElementById('visibilityBtn'),
-  elapsed: document.getElementById('elapsed'),
-  total: document.getElementById('total'),
-  activeSource: document.getElementById('activeSource'),
-  providerChips: document.getElementById('providerChips'),
-  searchTitle: document.getElementById('searchTitle'),
-  searchArtist: document.getElementById('searchArtist'),
-  searchBtn: document.getElementById('searchBtn'),
-  searchHint: document.getElementById('searchHint'),
-  clearOverride: document.getElementById('clearOverride'),
-  sidecarText: document.getElementById('sidecarText'),
-  cacheText: document.getElementById('cacheText'),
-  diagnoseBtn: document.getElementById('diagnoseBtn'),
-  clearCacheBtn: document.getElementById('clearCacheBtn'),
-  diag: document.getElementById('diag'),
-  calibLines: document.getElementById('calibLines'),
-  calibOffset: document.getElementById('calibOffset'),
-  calibHint: document.getElementById('calibHint'),
-  calibReset: document.getElementById('calibReset'),
+  ...Object.fromEntries(Array.from(views.querySelectorAll('[id]'), node => [node.id, node])),
 };
 
 let view = null;
@@ -194,7 +157,8 @@ async function boot() {
     state.cache = { entries: 1 };
   }
   el.body.dataset.mode = state.mode;
-  document.getElementById('tuneView').hidden = state.mode !== 'tune';
+  el.ambientView.hidden = true;
+  document.querySelector('.app').append(state.mode === 'tune' ? el.tuneView : el.ambientView);
   if (state.mode === 'ambient') {
     new ResizeObserver(() => layoutAmbient()).observe(el.ambientCard);
   }
@@ -731,7 +695,7 @@ function renderProviderChips() {
   }
 }
 
-const tabs = [...document.querySelectorAll('.tabs button')];
+const tabs = [...el.player.querySelectorAll('.tabs button')];
 function selectTab(button) {
   playerTab = button.dataset.tab;
   el.player.dataset.tab = playerTab;
@@ -768,11 +732,11 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', () => void flushSettings());
 window.addEventListener('pagehide', () => void flushSettings());
-for (const button of document.querySelectorAll('.segmented button')) {
+for (const button of el.player.querySelectorAll('.segmented button')) {
   const [key, value] = Object.entries(button.dataset)[0];
   button.addEventListener('click', () => patchSettings({ [key === 'match' ? 'matchMode' : key]: value }));
 }
-for (const button of document.querySelectorAll('button[data-offset]')) {
+for (const button of el.player.querySelectorAll('button[data-offset]')) {
   button.addEventListener('click', () => {
     const delta = Number(button.dataset.offset);
     patchSettings({ offsetMs: delta ? Math.max(-60000, Math.min(60000, state.settings.offsetMs + delta)) : 0 });
@@ -810,7 +774,7 @@ async function loadLyrics(action, query) {
 }
 
 el.refreshBtn.addEventListener('click', () => void loadLyrics('lyric:refresh'));
-document.getElementById('searchForm').addEventListener('submit', event => {
+el.searchForm.addEventListener('submit', event => {
   event.preventDefault();
   const title = el.searchTitle.value.trim();
   if (!title) {

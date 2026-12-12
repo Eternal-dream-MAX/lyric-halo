@@ -81,6 +81,7 @@ async function test(browser, scheme) {
   };
   await load();
   await visible(scheme);
+  assert.equal(await page.frameLocator('iframe').locator('#tuneView').count(), 0, 'no settings in ambient view');
   const other = scheme === 'dark' ? 'light' : 'dark';
   await page.evaluate(colorScheme => send({ type: 'theme', theme: { colorScheme } }), other);
   await page.frameLocator('iframe').locator('html[data-theme=' + other + ']').waitFor();
@@ -104,12 +105,14 @@ async function test(browser, scheme) {
   assert.equal(await page.frameLocator('iframe').locator('.demo-bg').count(), 0);
   await page.evaluate(() => { window.waiting = true; });
   await load();
+  assert.equal(await page.frameLocator('iframe').locator('.app > section').count(), 0, 'no view before hello');
   assert.ok((await pixels()).equals(baseline), 'waiting for hello');
   await page.evaluate(() => { window.waiting = false; hello(); });
   await visible('late hello');
   for (const fail of ['app.mjs', 'app.css', 'tpi-view.mjs']) {
     await load(fail);
     await page.waitForTimeout(100);
+    assert.equal(await page.frameLocator('iframe').locator('.app > section').count(), 0, fail);
     assert.ok((await pixels()).equals(baseline), fail);
   }
   await page.evaluate(async () => {
