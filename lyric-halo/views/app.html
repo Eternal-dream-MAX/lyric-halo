@@ -5,29 +5,29 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>星幕歌词</title>
-  <link rel="stylesheet" href="./app.css?v=151">
+  <link rel="stylesheet" href="./app.css?v=152">
 </head>
-<body data-mode="ambient">
+<body>
   <div class="app">
-    <section class="ambient" id="ambientView" hidden>
+    <section class="ambient" id="ambientView">
       <div class="ambient-stage" id="ambientStage">
       <div class="ambient-card" id="ambientCard" data-style="capsule">
         <header class="track">
           <div class="cover" id="ambientCover"><svg class="cover-note" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17.5V6l11-2v11.5M9 9l11-2M9 17.5a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0"/></svg></div>
           <div class="track-meta">
-            <p class="track-title" id="ambientTitle">星幕歌词</p>
-            <p class="track-sub" id="ambientSub">播放歌曲后自动出现</p>
+            <p class="track-title" id="ambientTitle"></p>
+            <p class="track-sub" id="ambientSub"></p>
           </div>
-          <span class="pulse"><span class="eq"><i></i><i></i><i></i></span><span class="now-label">播放中</span></span>
+          <span class="pulse"><span class="eq"><i></i><i></i><i></i></span><span class="now-label"></span></span>
         </header>
         <div class="lyric-zone">
-          <p class="cur" id="ambientCur">把音乐打开</p>
+          <p class="cur" id="ambientCur"></p>
           <p class="tr" id="ambientTr"></p>
           <p class="next" id="ambientNext"></p>
         </div>
         <footer class="bar-row">
           <div class="bar"><i id="ambientBar"></i></div>
-          <span class="time" id="ambientTime">0:00 / 0:00</span>
+          <span class="time" id="ambientTime"></span>
         </footer>
       </div>
       </div>
@@ -166,10 +166,10 @@
             <p class="fineprint" id="storageHint">清空歌词缓存会保留设置和每首歌的校准。</p>
           </div>
         </div>
-        <div class="notice" id="notice" role="status" hidden></div>
+        <div class="notice" id="notice" role="status"></div>
       </div>
     </section>
   </div>
-  <script type="module" src="./app.mjs?v=151"></script>
+  <script type="module" src="./app.mjs?v=152"></script>
 </body>
 </html>

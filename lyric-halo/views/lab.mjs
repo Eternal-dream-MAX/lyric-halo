@@ -200,7 +200,7 @@ for (const line of DEMO_LINES) {
 
 function showDemo() {
   preview = true;
-  el.report.hidden = true;
+  el.report?.remove();
   el.eventFeedback.textContent = '';
   diagnosis = null;
   state = {
@@ -228,7 +228,7 @@ function applySnapshot(snapshot) {
   if (!preview && snapshot.lyric.revision < state.lyric.revision) return;
   if (preview || !logs.length) log('已连接天枢');
   if (preview) {
-    el.report.hidden = true;
+    el.report?.remove();
     el.eventFeedback.textContent = '';
   }
   state = snapshot;
@@ -375,11 +375,15 @@ el.copyBtn.onclick = async () => {
   }, null, 2);
   try {
     await navigator.clipboard.writeText(report);
-    el.report.hidden = true;
+    el.report?.remove();
     feedback('诊断已复制，不含曲名和歌词。', false, el.eventFeedback);
   } catch {
+    el.report ??= document.createElement('textarea');
+    el.report.id = 'report';
+    el.report.readOnly = true;
+    el.report.setAttribute('aria-label', '诊断报告，按 Ctrl+C 复制');
     el.report.value = report;
-    el.report.hidden = false;
+    el.eventFeedback.after(el.report);
     el.report.focus();
     el.report.select();
     feedback('剪贴板不可用，请按 Ctrl+C 复制选中的诊断。', true, el.eventFeedback);

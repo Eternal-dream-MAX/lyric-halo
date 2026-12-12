@@ -128,9 +128,8 @@ function offsetLabel(value) {
 let noticeTimer;
 function notify(text) {
   el.notice.textContent = text;
-  el.notice.hidden = false;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { el.notice.hidden = true; }, 2600);
+  noticeTimer = setTimeout(() => { el.notice.textContent = ''; }, 2600);
 }
 
 async function send(action, payload = {}) {
@@ -167,6 +166,7 @@ function demoReply(action, payload) {
 }
 
 async function boot() {
+  el.ambientView.hidden = true;
   if (!DEMO) {
     const { createTpiViewClient } = await import('../tpi-view.mjs');
     view = createTpiViewClient();

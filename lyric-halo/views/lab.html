@@ -20,12 +20,12 @@
     <div class="monitor">
       <section class="player" aria-label="歌词预览">
         <div class="track">
-          <div class="cover" aria-hidden="true">
-            <svg viewBox="0 0 56 56">
+          <div class="cover">
+            <svg viewBox="0 0 56 56" role="presentation">
               <circle cx="28" cy="28" r="22"/><circle cx="28" cy="28" r="10"/><circle cx="28" cy="28" r="2"/>
               <path d="M12 28a16 16 0 0 1 16-16m16 16a16 16 0 0 1-16 16M18 20a13 13 0 0 1 6-4m14 20a13 13 0 0 1-6 4"/>
             </svg>
-            <img id="cover" alt="" hidden>
+            <img id="cover" alt="">
           </div>
           <div class="track-meta">
             <h2 id="title">正在连接天枢</h2>
@@ -38,7 +38,7 @@
           <p id="tr"></p>
           <p id="next"></p>
         </div>
-        <div class="progress" aria-hidden="true"><i id="bar"></i></div>
+        <div class="progress"><i id="bar"></i></div>
         <div class="meta">
           <span id="pos">0:00 / —</span>
           <span id="idx"></span>
@@ -104,7 +104,6 @@
         </button>
       </div>
       <p id="eventFeedback" role="status"></p>
-      <textarea id="report" readonly hidden aria-label="诊断报告，按 Ctrl+C 复制"></textarea>
       <div id="log" tabindex="0" role="region" aria-labelledby="logHeading"></div>
     </section>
   </main>
@@ -119,6 +118,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="./lab.mjs?v=4"></script>
+  <script type="module" src="./lab.mjs?v=5"></script>
 </body>
 </html>

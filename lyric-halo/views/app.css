@@ -35,7 +35,7 @@ html[data-theme="dark"] {
 }
 
 * { box-sizing: border-box; }
-[hidden], body[data-mode="ambient"] .tune, body[data-mode="tune"] .ambient { display: none !important; }
+[hidden], .notice:empty, body:not([data-mode="tune"]) .tune, body:not([data-mode="ambient"]) .ambient { display: none !important; }
 html, body, .app { height: 100%; margin: 0; overflow: hidden; background: transparent; }
 body {
   color: var(--ink);
