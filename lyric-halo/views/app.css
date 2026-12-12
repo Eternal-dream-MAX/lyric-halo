@@ -15,7 +15,6 @@
   --ambient-alpha: 0.34;
   --lyric-size: 24px;
   --ease: cubic-bezier(.2,.75,.3,1);
-  color-scheme: light;
 }
 
 html[data-theme="dark"] {
@@ -31,13 +30,16 @@ html[data-theme="dark"] {
   --track: #47534e;
   --switch: #717f7a;
   --shadow: 0 10px 32px -8px rgb(0 0 0 / 48%);
-  color-scheme: dark;
 }
 
+/* Older hosts keep the iframe canvas light. Adaptive hosts match the inline TPI theme. */
+:root:not(.adaptive-canvas) { color-scheme: only light !important; }
+html[data-theme="dark"] body { color-scheme: dark; }
 * { box-sizing: border-box; }
 [hidden], .notice:empty, body:not([data-mode="tune"]) .tune, body:not([data-mode="ambient"]) .ambient { display: none !important; }
 html, body, .app { height: 100%; margin: 0; overflow: hidden; background: transparent; }
 body {
+  color-scheme: light;
   color: var(--ink);
   font: 13px/1.4 var(--font);
   font-variant-numeric: tabular-nums;

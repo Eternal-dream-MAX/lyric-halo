@@ -3,7 +3,7 @@
   "kind": "tianshu.plugin",
   "id": "lyric-halo",
   "displayName": "星幕歌词",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "在会话里同步显示 QQ 音乐、酷狗和网易云歌词。缺少系统进度时，本地识别酷狗时码和续播记录，或核对网易云窗口、音频会话及最新播放记录，在内存中渲染播放器窗口并读取进度条。联网检索使用歌名、歌手、曲目标识和时长。",
   "entry": "index.mjs",
   "engines": {

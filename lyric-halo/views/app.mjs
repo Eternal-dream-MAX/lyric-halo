@@ -6,7 +6,7 @@ import { dockPosition, springStep } from '../lib/spring.mjs';
 
 const HOST_MODE = window.parent !== window;
 const params = new URLSearchParams(location.search);
-const DEMO = params.has('demo') || !HOST_MODE;
+const DEMO = !HOST_MODE && params.get('demo') === '1';
 
 const PROVIDER_LABELS = { netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
 const PROVIDER_COLORS = { netease: '#e6404a', qq: '#31c27c', kugou: '#2ba4f7', lrclib: '#6b7280' };
@@ -166,12 +166,17 @@ function demoReply(action, payload) {
 }
 
 async function boot() {
-  el.ambientView.hidden = true;
+  if (!HOST_MODE && !DEMO) return;
+  // Edge may expose a CSSStyleSheet even when the request failed.
+  if (!getComputedStyle(document.documentElement).getPropertyValue('--island')) throw new Error('歌词样式加载失败');
   if (!DEMO) {
     const { createTpiViewClient } = await import('../tpi-view.mjs');
     view = createTpiViewClient();
     const hello = await view.ready();
     state.mode = hello.view === 'tune' ? 'tune' : 'ambient';
+    if (state.mode === 'ambient' && hello.context?.followsHostColorScheme === true) {
+      document.documentElement.classList.add('adaptive-canvas');
+    }
     view.onPush(handlePush);
     view.onVisibilityChange(event => {
       visible = event.visible;
@@ -189,22 +194,26 @@ async function boot() {
     state.cache = { entries: 1 };
   }
   el.body.dataset.mode = state.mode;
+  document.getElementById('tuneView').hidden = state.mode !== 'tune';
   if (state.mode === 'ambient') {
     new ResizeObserver(() => layoutAmbient()).observe(el.ambientCard);
   }
   if (DEMO) applySettings(state.settings);
-  else await refreshSnapshot();
+  else if (!(await refreshSnapshot())) return false;
+  return state.mode === 'ambient';
 }
 
 async function refreshSnapshot() {
   const snapshot = await send('snapshot');
-  if (!snapshot || snapshot.lyric?.revision < state.lyric.revision) return;
+  if (!snapshot) return false;
+  if (snapshot.lyric?.revision < state.lyric.revision) return true;
   setMedia(snapshot.media);
   if (snapshot.lyric) state.lyric = snapshot.lyric;
   if (snapshot.sidecar) state.sidecar = snapshot.sidecar;
   if (snapshot.cache) state.cache = snapshot.cache;
   if (snapshot.providers) state.providers = snapshot.providers;
   applySettings(snapshot.settings, snapshot.settingsPersisted);
+  return true;
 }
 
 function handlePush(message) {
@@ -877,8 +886,20 @@ window.addEventListener('resize', () => {
   if (playerTab === 'sync') renderCalib(lastIndex, true);
 });
 
-boot().catch(error => {
-  el.body.dataset.mode = 'tune';
-  notify('无法加载歌词，请重新打开设置。');
+const ambientReady = boot().catch(error => {
+  if (state.mode === 'tune') notify('无法加载歌词，请重新打开设置。');
+  else el.ambientView.hidden = true;
   console.error(error);
+  return false;
+});
+
+// An optional host probe uses a fresh reply port for each document load.
+if (HOST_MODE) window.addEventListener('message', async event => {
+  if (event.source !== window.parent || event.data?.type !== 'lyric-halo:probe' || !event.ports[0]) return;
+  if (!(await ambientReady)) return;
+  const port = event.ports[0];
+  requestAnimationFrame(() => {
+    port.postMessage('lyric-halo:ready');
+    port.close();
+  });
 });

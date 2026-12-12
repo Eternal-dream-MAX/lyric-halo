@@ -2,6 +2,8 @@
 
 星幕歌词是天枢 TPI 3.0 的 Windows x64 插件。在会话背景和输入区查看当前歌词，点「歌词」可调整显示位置、切换词源和校准进度。
 
+**1.4.9 兼容说明**　此版本改进了深浅主题切换时的背景透明度，避免嵌入时误入演示模式，并在初始化失败时隐藏未就绪的界面。原版 Lyra 1.0.7 的内容安全策略可能在插件启动前拦截视图，导致整屏变灰。遇到这种情况需要安装包含对应修复的 Lyra 客户端，单独升级插件无法解除拦截。
+
 插件通过 Windows 系统媒体传输控件（SMTC）读取播放信息，优先从当前播放器对应的音乐平台获取歌词。支持 QQ 音乐、酷狗音乐和网易云音乐。歌词包含逐字时间戳时，可跟随演唱进度高亮。
 
 点设置页上方的眼睛图标，可随时收起会话歌词并保留输入区提示。在「显示」中可以开启「暂停时隐藏」。默认使用轻柔动效，已保存的偏好继续生效。
@@ -57,6 +59,8 @@ node scratch/spring-test.mjs
 ```
 
 已配备 `playwright-core` 与配套 Chromium 的开发环境还可执行 `node scratch/view-test.cjs`，通过 TPI 模拟宿主验证设置和歌词交互。插件运行不依赖 Playwright。
+
+在已安装 Microsoft Edge、`playwright-core` 和 `pngjs` 的环境中运行 `node tests/wallpaper.cjs`，可验证透明背景、主题切换和加载异常。脚本使用的 [独立测试宿主模块](host/ambient-frame.mjs) 不随插件分发。
 
 另有联网测试覆盖[宿主交互](scratch/host-test.mjs)、[歌词校准](scratch/offset-test.mjs)、[词源优先级](scratch/affinity-test.mjs)和[取词延迟](scratch/provider-test.mjs)。运行这些测试会请求音乐平台的公开接口。
 

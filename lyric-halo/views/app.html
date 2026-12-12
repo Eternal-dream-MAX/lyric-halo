@@ -3,13 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
   <title>星幕歌词</title>
-  <link rel="stylesheet" href="./app.css?v=152">
+  <link rel="stylesheet" href="./app.css?v=154">
 </head>
 <body>
   <div class="app">
-    <section class="ambient" id="ambientView">
+    <section class="ambient" id="ambientView" hidden>
       <div class="ambient-stage" id="ambientStage">
       <div class="ambient-card" id="ambientCard" data-style="capsule">
         <header class="track">
@@ -33,7 +32,7 @@
       </div>
     </section>
 
-    <section class="tune" id="tuneView">
+    <section class="tune" id="tuneView" hidden>
       <div class="player" id="player" data-tab="display">
         <header class="hero">
           <div class="cover big" id="tuneCover"><svg class="cover-note" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17.5V6l11-2v11.5M9 9l11-2M9 17.5a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0"/></svg></div>
@@ -170,6 +169,6 @@
       </div>
     </section>
   </div>
-  <script type="module" src="./app.mjs?v=152"></script>
+  <script type="module" src="./app.mjs?v=154"></script>
 </body>
 </html>
