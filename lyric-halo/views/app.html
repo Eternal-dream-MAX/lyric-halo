@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>星幕歌词</title>
-  <link rel="stylesheet" href="./app.css?v=149">
+  <link rel="stylesheet" href="./app.css?v=151">
 </head>
 <body data-mode="ambient">
   <div class="app">
-    <section class="ambient" id="ambientView">
+    <section class="ambient" id="ambientView" hidden>
       <div class="ambient-stage" id="ambientStage">
       <div class="ambient-card" id="ambientCard" data-style="capsule">
         <header class="track">
-          <div class="cover" id="ambientCover"><span class="cover-note">♪</span></div>
+          <div class="cover" id="ambientCover"><svg class="cover-note" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17.5V6l11-2v11.5M9 9l11-2M9 17.5a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0"/></svg></div>
           <div class="track-meta">
             <p class="track-title" id="ambientTitle">星幕歌词</p>
             <p class="track-sub" id="ambientSub">播放歌曲后自动出现</p>
           </div>
-          <span class="pulse"><span class="eq"><i></i><i></i><i></i></span><span class="now-label">NOW</span></span>
+          <span class="pulse"><span class="eq"><i></i><i></i><i></i></span><span class="now-label">播放中</span></span>
         </header>
         <div class="lyric-zone">
           <p class="cur" id="ambientCur">把音乐打开</p>
@@ -31,21 +31,19 @@
         </footer>
       </div>
       </div>
-      <div class="idle" id="ambientIdle">
-        <span class="idle-mark">♪</span>
-        <p class="idle-title">星幕待机</p>
-        <p class="idle-copy">在 QQ 音乐、酷狗音乐或网易云音乐播放歌曲，歌词会浮现在会话里。</p>
-      </div>
     </section>
 
     <section class="tune" id="tuneView">
       <div class="player" id="player" data-tab="display">
         <header class="hero">
-          <div class="cover big" id="tuneCover"><span class="cover-note">♪</span></div>
+          <div class="cover big" id="tuneCover"><svg class="cover-note" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17.5V6l11-2v11.5M9 9l11-2M9 17.5a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0"/></svg></div>
           <div class="hero-meta">
             <p class="hero-title" id="tuneTitle">等待播放</p>
             <p class="hero-sub" id="tuneSub">QQ 音乐 · 酷狗音乐 · 网易云音乐</p>
           </div>
+          <button class="icon-btn" id="visibilityBtn" type="button" aria-label="会话歌词" aria-pressed="true" title="隐藏会话歌词">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3l18 18"/></svg>
+          </button>
           <button class="icon-btn" id="refreshBtn" type="button" title="重新获取歌词" aria-label="重新获取歌词">
             <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -55,28 +53,30 @@
           <p class="cur big" id="tuneCur">歌词会出现在这里</p>
           <p class="tr" id="tuneTr"></p>
           <p class="next" id="tuneNext"></p>
-          <div class="bar"><i id="tuneBar"></i></div>
+          <div class="bar-row"><time id="elapsed">0:00</time><div class="bar"><i id="tuneBar"></i></div><time id="total">0:00</time></div>
         </div>
 
-        <nav class="tabs" aria-label="歌词设置">
+        <nav class="tabs" role="tablist" aria-label="歌词设置">
           <span class="tab-ink" id="tabInk"></span>
-          <button type="button" data-tab="display" class="active">显示</button>
-          <button type="button" data-tab="sync">同步</button>
-          <button type="button" data-tab="source">词源</button>
-          <button type="button" data-tab="about">诊断</button>
+          <button type="button" role="tab" id="tab-display" aria-controls="panel-display" aria-selected="true" tabindex="0" data-tab="display" class="active">显示</button>
+          <button type="button" role="tab" id="tab-sync" aria-controls="panel-sync" aria-selected="false" tabindex="-1" data-tab="sync">同步</button>
+          <button type="button" role="tab" id="tab-source" aria-controls="panel-source" aria-selected="false" tabindex="-1" data-tab="source">词源</button>
+          <button type="button" role="tab" id="tab-about" aria-controls="panel-about" aria-selected="false" tabindex="-1" data-tab="about">诊断</button>
         </nav>
 
         <div class="panels">
-          <div class="panel active" data-panel="display">
-            <label class="field">
-              <span class="field-label">歌词字号 <b data-output="fontSize">24</b></span>
-              <input type="range" min="16" max="34" step="1" data-setting="fontSize" data-type="number">
-            </label>
-            <label class="field">
-              <span class="field-label">背景浓度 <b data-output="ambientOpacity">34%</b></span>
-              <input type="range" min="0.05" max="0.6" step="0.01" data-setting="ambientOpacity" data-type="number">
-            </label>
-            <div class="field">
+          <div class="panel active" role="tabpanel" id="panel-display" aria-labelledby="tab-display" data-panel="display">
+            <div class="sliders">
+              <label class="field">
+                <span class="field-label">歌词字号 <b data-output="fontSize">24</b></span>
+                <input type="range" min="16" max="34" step="1" data-setting="fontSize">
+              </label>
+              <label class="field">
+                <span class="field-label">背景浓度 <b data-output="ambientOpacity">34%</b></span>
+                <input type="range" min="0.05" max="0.6" step="0.01" data-setting="ambientOpacity">
+              </label>
+            </div>
+            <div class="field option">
               <span class="field-label">动效</span>
               <div class="segmented" role="group" aria-label="动效强度">
                 <button type="button" data-motion="full">Q弹</button>
@@ -84,15 +84,15 @@
                 <button type="button" data-motion="off">关闭</button>
               </div>
             </div>
-            <div class="field">
+            <div class="field option">
               <span class="field-label">形态</span>
               <div class="segmented" role="group" aria-label="歌词形态">
                 <button type="button" data-style="capsule">胶囊</button>
                 <button type="button" data-style="card">卡片</button>
               </div>
             </div>
-            <div class="field">
-              <span class="field-label">自动避让</span>
+            <div class="field option">
+              <span class="field-label">位置</span>
               <div class="segmented" role="group" aria-label="自动避让">
                 <button type="button" data-dock="auto">自动</button>
                 <button type="button" data-dock="center">居中</button>
@@ -104,33 +104,35 @@
               <label class="switch"><input type="checkbox" data-setting="translation" data-type="bool"><span>翻译</span></label>
               <label class="switch"><input type="checkbox" data-setting="karaoke" data-type="bool"><span>逐字高亮</span></label>
               <label class="switch"><input type="checkbox" data-setting="covers" data-type="bool"><span>封面</span></label>
-              <label class="switch"><input type="checkbox" data-setting="allowAnyMedia" data-type="bool"><span>其他播放器</span></label>
+              <label class="switch"><input type="checkbox" data-setting="hideWhenPaused" data-type="bool"><span>暂停时隐藏</span></label>
+              <label class="switch"><input type="checkbox" data-setting="showProgress" data-type="bool"><span>进度条</span></label>
             </div>
           </div>
 
-          <div class="panel" data-panel="sync">
+          <div class="panel" role="tabpanel" id="panel-sync" aria-labelledby="tab-sync" data-panel="sync">
+            <div class="field calib">
+              <div class="field-label">自动同步 <b id="calibOffset"></b>
+                <button class="link" type="button" id="calibReset">清除本曲</button>
+              </div>
+              <div class="calib-lines" id="calibLines" aria-label="选择听到的歌词" role="group"></div>
+              <span id="calibHint" class="hint" role="status">开始播放后自动跟随歌词。</span>
+            </div>
             <label class="field">
-              <span class="field-label">时间偏移 <b data-output="offsetMs">0 ms</b></span>
+              <span class="field-label">全局偏移 <b data-output="offsetMs">0 ms</b></span>
               <input type="range" min="-60000" max="60000" step="100" data-setting="offsetMs" data-type="number">
             </label>
             <div class="quick-row">
-              <button type="button" data-offset="-300">早 300ms</button>
-              <button type="button" data-offset="0">归零</button>
-              <button type="button" data-offset="300">晚 300ms</button>
+              <button type="button" data-offset="300">早 300 ms</button>
+              <button type="button" data-offset="0">全局归零</button>
+              <button type="button" data-offset="-300">晚 300 ms</button>
             </div>
-            <div class="field calib">
-              <span class="field-label">按当前句对齐 <b data-output="trackOffset" id="calibOffset">0 ms</b></span>
-              <div class="calib-lines" id="calibLines"></div>
-              <div class="link-row">
-                <span id="calibHint">点你此刻听到的那一句。</span>
-                <button class="link" type="button" id="calibReset">清除本曲</button>
-              </div>
-            </div>
-            <p class="hint">歌词比声音快就选“晚”，字幕慢半拍就选“早”。容差参考 EBU R37 的 −40/+60ms。</p>
           </div>
 
-          <div class="panel" data-panel="source">
-            <div class="chips" id="providerChips"></div>
+          <div class="panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source" data-panel="source">
+            <div class="field">
+              <span class="field-label">启用的词源 <b id="activeSource"></b></span>
+              <div class="chips" id="providerChips" role="group" aria-label="启用的词源"></div>
+            </div>
             <div class="field">
               <span class="field-label">匹配策略</span>
               <div class="segmented" role="group" aria-label="匹配策略">
@@ -138,33 +140,36 @@
                 <button type="button" data-match="accurate">准确优先</button>
               </div>
             </div>
-            <div class="search">
-              <input type="text" id="searchTitle" placeholder="歌名" autocomplete="off">
-              <input type="text" id="searchArtist" placeholder="歌手" autocomplete="off">
-              <button class="primary" type="button" id="searchBtn">加载</button>
-            </div>
+            <form class="search" id="searchForm">
+              <input type="text" id="searchTitle" maxlength="120" aria-label="歌名" placeholder="歌名" autocomplete="off">
+              <input type="text" id="searchArtist" maxlength="120" aria-label="歌手（可选）" placeholder="歌手（可选）" autocomplete="off">
+              <button class="primary" type="submit" id="searchBtn">搜歌词</button>
+            </form>
             <div class="link-row">
-              <span id="searchHint">自动识别不准时可手动覆盖。</span>
+              <span id="searchHint" role="status">自动识别不准时可手动覆盖。</span>
               <button class="link" type="button" id="clearOverride">恢复自动</button>
             </div>
+            <label class="switch"><input type="checkbox" data-setting="allowAnyMedia" data-type="bool"><span>识别其他播放器</span></label>
+            <p class="hint">媒体标题用于联网搜词，未命中时会查询 LRCLIB。</p>
           </div>
 
-          <div class="panel" data-panel="about">
+          <div class="panel" role="tabpanel" id="panel-about" aria-labelledby="tab-about" data-panel="about">
             <div class="status-grid">
               <div class="status-item"><span>媒体会话</span><strong id="sidecarText">检测中</strong></div>
               <div class="status-item"><span>歌词缓存</span><strong id="cacheText">0 首</strong></div>
             </div>
             <div class="quick-row">
-              <button class="ghost" type="button" id="diagnoseBtn">测试三源延迟</button>
+              <button class="ghost" type="button" id="diagnoseBtn">测试已启用词源</button>
               <button class="link" type="button" id="clearCacheBtn">清空缓存</button>
             </div>
-            <div class="diag" id="diag"></div>
-            <p class="fineprint">设置作用于会话背景歌词与输入区提示，重启天枢后保持。</p>
+            <div class="diag" id="diag" role="status"></div>
+            <p class="fineprint" id="storageHint">清空歌词缓存会保留设置和每首歌的校准。</p>
           </div>
         </div>
+        <div class="notice" id="notice" role="status" hidden></div>
       </div>
     </section>
   </div>
-  <script type="module" src="./app.mjs?v=149"></script>
+  <script type="module" src="./app.mjs?v=151"></script>
 </body>
 </html>

@@ -4,11 +4,14 @@ import { LyricCache } from './lib/cache.mjs';
 import { SettingsStore } from './lib/settings.mjs';
 import { MediaWatcher, appInfo, pickSession, stripTrackSuffix } from './lib/media.mjs';
 import { lineIndexAt } from './lib/lrc.mjs';
+import { PlaybackRecovery } from './lib/sync.mjs';
 
 const VIEW_IDS = ['ambient', 'tune', 'lab'];
 
 function jsonSafe(value) {
-  return JSON.parse(JSON.stringify(value));
+  // Provider refresh credentials stay in the host. LRCLIB's raw LRC duplicates lines.
+  return JSON.parse(JSON.stringify(value, (key, entry) =>
+    key === 'accesskey' || key === 'syncedLyrics' ? undefined : entry));
 }
 
 export default defineTianshuPlugin({
@@ -33,13 +36,18 @@ export default defineTianshuPlugin({
     const cache = new LyricCache(db);
 
     let media = null;
-    let fallbackClock = { key: '', anchor: 0, pos: 0, playing: false };
+    let lastSessions = [];
+    let lastSampleAt = 0;
     let fallbackTimer = null;
+    let recovery;
     let lyric = { status: 'idle' };
     let override = null;
     let lastKey = '';
     let lyricToken = 0;
+    let lyricRequest = null;
+    let diagnosis = null;
     let trackOffset = 0;
+    let autoClock = false;
     let sidecarStatus = { state: 'idle', message: '' };
     let lastStatusText = null;
 
@@ -50,7 +58,24 @@ export default defineTianshuPlugin({
     const effectiveOffset = () => (Number(settings.offsetMs) || 0) + (Number(trackOffset) || 0);
 
     /** Raw playback position, before any lyric offset. */
-    const livePosition = () => (media ? media.posMs + (media.playing ? Math.max(0, Date.now() - media.at) : 0) : 0);
+    const livePosition = (now = Date.now()) => {
+      if (!media) return 0;
+      const pos = media.posMs + (media.playing ? Math.max(0, now - media.at) : 0);
+      return media.endMs > 0 ? Math.min(media.endMs, pos) : pos;
+    };
+
+    const currentClock = (now = Date.now()) => {
+      if ((media.clockSource === 'cloud' || media.clockSource === 'bar') && livePosition(now) >= media.endMs) return 'waiting';
+      return media.clockFallback ? recovery.labelSource(now) : media.clockSource;
+    };
+    const currentMedia = (now = Date.now()) => media ? {
+      ...media, posMs: livePosition(now), at: now,
+      clockSource: currentClock(now),
+    } : null;
+    const currentQuery = () => override || (media && {
+      title: media.title, artist: media.artist, album: media.album, durationMs: autoClock ? 0 : media.endMs,
+    });
+    const calibrationKey = () => ({ ...currentQuery(), autoClock });
 
     async function loadCover(url) {
       if (!url || !netFetch) return null;
@@ -58,7 +83,8 @@ export default defineTianshuPlugin({
       try {
         const res = await netFetch(url, {
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36' },
-          signal: AbortSignal.timeout(1500),
+          timeoutMs: 1500,
+          signal: AbortSignal.any([lyricRequest.signal, AbortSignal.timeout(1500)]),
         });
         const status = Number(res?.status) || 0;
         if (status >= 400) return null;
@@ -94,13 +120,15 @@ export default defineTianshuPlugin({
     };
 
     const tickPayload = () => ({
-      media: media ? { ...media, at: Date.now() } : null,
+      media: currentMedia(),
       sidecar: sidecarStatus,
       settings: { ...settings },
     });
 
     const lyricPayload = () => jsonSafe({
       status: lyric.status,
+      manual: Boolean(override),
+      revision: lyricToken,
       provider: lyric.provider || null,
       providerLabel: lyric.provider ? providerLabel(lyric.provider) : null,
       song: lyric.song || null,
@@ -120,12 +148,12 @@ export default defineTianshuPlugin({
       clockFallback: Boolean(media?.clockFallback),
       calibrated: Number(trackOffset) !== 0,
       matchMode: settings.matchMode,
-      cover: lyric.cover || null,
+      cover: settings.covers ? lyric.cover || null : null,
     });
 
     function computeStatusText() {
       if (!media) return null;
-      if (lyric.status === 'ready' && lyric.lines?.length) {
+      if (currentClock() !== 'waiting' && lyric.status === 'ready' && lyric.lines?.length) {
         const index = lineIndexAt(lyric.lines, livePosition() + effectiveOffset());
         const line = index >= 0 ? lyric.lines[index] : null;
         if (line?.text) return `♪ ${String(line.text).slice(0, 60)}`;
@@ -157,40 +185,43 @@ export default defineTianshuPlugin({
 
     function startFallbackTicker() {
       if (fallbackTimer) return;
-      fallbackTimer = setInterval(() => {
-        if (!media?.clockFallback || !media.playing) {
-          stopFallbackTicker();
-          return;
-        }
-        media = {
-          ...media,
-          posMs: Math.max(0, Date.now() - fallbackClock.anchor),
-          at: Date.now(),
-        };
-        pushTick();
-      }, 200);
+      fallbackTimer = setInterval(pushTick, 200);
       fallbackTimer.unref?.();
     }
+
     const pushLyric = () => {
       broadcast({ type: 'lyric', lyric: lyricPayload() });
       updateStatusLine();
     };
 
-    async function loadLyric(want, { force = false, known = null } = {}) {
+    function pushCache() {
+      const stats = cache.stats();
+      broadcast({ type: 'cache', cache: stats });
+      return stats;
+    }
+
+    async function showCover() {
+      if (!settings.covers || lyric.cover || !lyric.source?.coverUrl) return;
+      const token = lyricToken;
+      const cover = await loadCover(lyric.source.coverUrl);
+      if (!cover || token !== lyricToken || !settings.covers) return;
+      lyric = { ...lyric, cover };
+      pushLyric();
+    }
+
+    async function loadLyric({ force = false, known = null } = {}) {
+      const want = currentQuery();
       if (!want?.title) return;
       const token = ++lyricToken;
+      lyricRequest?.abort();
+      lyricRequest = new AbortController();
       const cached = force ? null : cache.get(want);
-      trackOffset = cache.offsetOf(want);
-      if (cached) {
+      const policy = [settings.matchMode, media?.source, ...settings.providers].join('|');
+      trackOffset = cache.offsetOf(calibrationKey());
+      if (cached && cached.policy === policy) {
         lyric = { ...cached, status: 'ready', cached: true };
         pushLyric();
-        if (settings.covers && cached.source?.coverUrl) {
-          void loadCover(cached.source.coverUrl).then(cover => {
-            if (!cover || token !== lyricToken) return;
-            lyric = { ...lyric, cover };
-            pushLyric();
-          });
-        }
+        void showCover();
         return;
       }
       lyric = { status: 'loading', song: { title: want.title, artist: want.artist || '' } };
@@ -209,6 +240,7 @@ export default defineTianshuPlugin({
           timeoutMs: settings.matchMode === 'accurate' ? 3500 : 2800,
           mode: settings.matchMode,
           known: known || undefined,
+          signal: lyricRequest.signal,
         });
         if (token !== lyricToken) return;
         const payload = {
@@ -223,18 +255,14 @@ export default defineTianshuPlugin({
           wordLevel: Boolean(result.wordLevel),
           source: result.source || null,
           matchScore: result.matchScore || null,
+          policy,
           fetchedAt: Date.now(),
         };
         lyric = payload;
-        cache.set(want, { ...payload, lines: JSON.parse(JSON.stringify(payload.lines)) });
+        cache.set(want, payload);
         pushLyric();
-        if (settings.covers && result.source?.coverUrl) {
-          void loadCover(result.source.coverUrl).then(cover => {
-            if (!cover || token !== lyricToken) return;
-            lyric = { ...lyric, cover };
-            pushLyric();
-          });
-        }
+        pushCache();
+        void showCover();
         log('lyrics ready', `${result.provider} ${result.song.title} ${result.timings?.totalMs}ms`);
       } catch (error) {
         if (token !== lyricToken) return;
@@ -249,19 +277,29 @@ export default defineTianshuPlugin({
       }
     }
 
-    function handleSessions(sessions) {
-      const session = pickSession(sessions, { allowAnyMedia: settings.allowAnyMedia });
+    function clearTrack() {
+      stopFallbackTicker();
+      lyricToken += 1;
+      lyricRequest?.abort();
+      lastKey = '';
+      media = null;
+      override = null;
+      trackOffset = 0;
+      autoClock = false;
+      lyric = { status: 'idle' };
+      pushTick();
+      pushLyric();
+    }
+
+    function handleSessions(sessions, now = Date.now()) {
+      lastSessions = sessions;
+      lastSampleAt = now;
+      const session = pickSession(sessions, { allowAnyMedia: settings.allowAnyMedia, currentApp: media?.app });
       if (!session) {
-        stopFallbackTicker();
-        if (media && media.stale !== true) {
-          media = { ...media, playing: false, stale: true, at: Date.now() };
-          pushTick();
-        }
+        if (lastKey) clearTrack();
         return;
       }
       const info = appInfo(session.app);
-      const now = Date.now();
-      const key = `${String(session.artist || '').trim()}|${stripTrackSuffix(session.title)}`.toLowerCase();
       const next = {
         title: stripTrackSuffix(session.title),
         artist: String(session.artist || '').trim(),
@@ -271,48 +309,41 @@ export default defineTianshuPlugin({
         endMs: Math.max(0, Number(session.endMs) || 0),
         source: info.provider,
         sourceLabel: info.label,
+        windowSession: Boolean(session.windowSession),
         app: String(session.app || ''),
         at: now,
         stale: false,
       };
-      // Some players expose no SMTC timeline (position/duration both 0).
-      // Keep a local anchor so the lyric still advances; pause freezes it.
-      if (next.endMs === 0 && next.posMs === 0) {
-        next.clockFallback = true;
-        if (fallbackClock.key !== key) {
-          fallbackClock = { key, anchor: now, pos: 0, playing: next.playing };
-        }
-        if (next.playing) {
-          if (!fallbackClock.playing) {
-            fallbackClock.anchor = now - fallbackClock.pos;
-            fallbackClock.playing = true;
-          }
-          next.posMs = Math.max(0, now - fallbackClock.anchor);
-          fallbackClock.pos = next.posMs;
-        } else {
-          if (fallbackClock.playing) {
-            fallbackClock.pos = Math.max(0, now - fallbackClock.anchor);
-            fallbackClock.playing = false;
-          }
-          next.posMs = fallbackClock.pos;
-        }
-      } else {
-        fallbackClock = {
-          key,
-          anchor: next.playing ? now - next.posMs : 0,
-          pos: next.posMs,
-          playing: next.playing,
-        };
-      }
+      const key = [next.app, next.artist, next.title].join('|').toLowerCase();
+      const changed = key !== lastKey;
+      if (changed) recovery = new PlaybackRecovery(media?.app === next.app, now, recovery?.lastStamp);
+      recovery.apply(next, session, changed ? null : media, changed ? 0 : livePosition(now));
+      // On a temporary dropout keep using the native track's calibration.
+      const clockRestored = !changed && autoClock && !next.clockFallback;
+      if (changed || clockRestored) autoClock = next.clockFallback;
       media = next;
-      if (next.clockFallback && next.playing) startFallbackTicker();
+      if (next.playing && (next.clockFallback || session.updatedMs <= 0)) startFallbackTicker();
       else stopFallbackTicker();
-      pushTick();
-      if (override?.manual) return;
-      if (key && key !== lastKey) {
+      if (changed) {
+        override = null;
         lastKey = key;
-        void loadLyric({ title: next.title, artist: next.artist, album: next.album, durationMs: next.endMs });
+        lyric = { status: 'idle' };
       }
+      if (clockRestored) trackOffset = cache.offsetOf(calibrationKey());
+      pushTick();
+      if (changed) void loadLyric();
+      else if (clockRestored) pushLyric();
+    }
+
+    async function search(title, artist) {
+      override = { title, artist };
+      if (!lastKey) {
+        media = { title, artist, playing: false, posMs: 0, endMs: 0, source: null, sourceLabel: '手动检索', at: Date.now() };
+        pushTick();
+      }
+      const request = override;
+      await loadLyric({ force: true });
+      return request === override;
     }
 
     const watcher = new MediaWatcher(host, {
@@ -328,6 +359,7 @@ export default defineTianshuPlugin({
     const snapshot = () => ({
       ...tickPayload(),
       lyric: lyricPayload(),
+      settingsPersisted: settingsStore.persisted,
       providers: PROVIDER_ORDER.map(id => ({ id, label: PROVIDERS[id].label, color: PROVIDERS[id].color, enabled: settings.providers.includes(id) })),
       cache: cache.stats(),
       platform: process.platform,
@@ -336,12 +368,12 @@ export default defineTianshuPlugin({
     async function runDiagnose({ title, artist } = {}) {
       const want = title
         ? { title: String(title).slice(0, 120), artist: String(artist || '').slice(0, 120) }
-        : media
-          ? { title: media.title, artist: media.artist }
-          : null;
+        : currentQuery();
       if (!want) return { ok: false, error: '没有正在播放的歌曲，也没有提供查询词' };
       if (!netFetch) return { ok: false, error: '网络代理不可用' };
       const started = Date.now();
+      diagnosis?.abort();
+      diagnosis = new AbortController();
       try {
         const result = await resolveLyrics(want, {
           fetch: netFetch,
@@ -349,12 +381,15 @@ export default defineTianshuPlugin({
           prefer: media?.source || null,
           offsetMs: 0,
           timeoutMs: 4000,
+          mode: 'accurate',
+          diagnose: true,
+          signal: AbortSignal.any([diagnosis.signal, AbortSignal.timeout(25000)]),
         });
         return {
           ok: true,
           query: want,
           provider: result.provider,
-          song: result.song,
+          song: jsonSafe(result.song),
           lines: result.lines.length,
           attempts: result.attempts,
           timings: result.timings,
@@ -366,12 +401,20 @@ export default defineTianshuPlugin({
     }
 
     async function tune(patch = {}) {
+      const before = settings;
       settings = settingsStore.save(patch);
-      if (Array.isArray(settings.providers)) {
-        settings = settingsStore.save({ providers: PROVIDER_ORDER.filter(id => settings.providers.includes(id)) });
+      broadcast({ type: 'settings', settings: { ...settings }, persisted: settingsStore.persisted });
+      const previousKey = lastKey;
+      if (before.allowAnyMedia !== settings.allowAnyMedia) handleSessions(lastSessions, lastSampleAt);
+      if (media && previousKey === lastKey) {
+        if (before.matchMode !== settings.matchMode || before.providers.join() !== settings.providers.join()) {
+          void loadLyric({ force: true });
+        } else if (before.covers !== settings.covers) {
+          if (lyric.cover) pushLyric();
+          else void showCover();
+        }
       }
-      broadcast({ type: 'settings', settings: { ...settings } });
-      if (lyric.status === 'ready') pushLyric();
+      updateStatusLine();
       return settings;
     }
 
@@ -384,18 +427,19 @@ export default defineTianshuPlugin({
         concurrencySafe: true,
         execute: async () => {
           if (!media) return { content: '当前没有检测到正在播放的音乐。' };
-          const index = lyric.status === 'ready' ? lineIndexAt(lyric.lines, livePosition() + effectiveOffset()) : -1;
+          const waiting = currentClock() === 'waiting';
+          const index = !waiting && lyric.status === 'ready' ? lineIndexAt(lyric.lines, livePosition() + effectiveOffset()) : -1;
           const current = index >= 0 ? lyric.lines[index] : null;
           const next = index >= 0 ? lyric.lines[index + 1] : null;
           const summary = [
             `${media.title}${media.artist ? ' - ' + media.artist : ''}`,
             `来源：${media.sourceLabel || '系统媒体'} · ${media.playing ? '播放中' : '已暂停'}`,
-            current ? `当前：${current.text}` : lyric.status === 'loading' ? '歌词加载中…' : '暂无歌词行',
+            current ? `当前：${current.text}` : waiting ? '等待播放器进度' : lyric.status === 'loading' ? '歌词加载中…' : '暂无歌词行',
             next ? `下一句：${next.text}` : '',
           ].filter(Boolean).join('\n');
           return {
             content: summary,
-            structuredContent: { media, lyric: current, next, status: lyric.status, provider: lyric.provider || null },
+            structuredContent: { media: currentMedia(), lyric: current, next, status: lyric.status, provider: lyric.provider || null },
           };
         },
       },
@@ -415,10 +459,7 @@ export default defineTianshuPlugin({
           const title = String(call.args?.title || '').trim();
           if (!title) return { content: '缺少歌名。', isError: true };
           const artist = String(call.args?.artist || '').trim();
-          override = { title, artist, manual: true };
-          media = { title, artist, playing: false, posMs: 0, endMs: 0, source: null, sourceLabel: '手动检索', at: Date.now() };
-          pushTick();
-          await loadLyric({ title, artist }, { force: true });
+          if (!await search(title, artist)) return { content: '曲目已切换，已取消本次检索。', isError: true };
           const ok = lyric.status === 'ready';
           return {
             content: ok
@@ -431,17 +472,20 @@ export default defineTianshuPlugin({
       },
       {
         name: 'lyric_tune',
-        description: '调整歌词延迟、字体和显示行数等个性化设置',
+        description: '调整歌词偏移、词源、字号和会话歌词显示方式',
         inputSchema: {
           type: 'object',
           properties: {
-            offsetMs: { type: 'number', description: '全局时间偏移，正数表示歌词延后，范围 -60000..60000' },
+            offsetMs: { type: 'number', description: '全局时间偏移，正数提前歌词，负数延后歌词，范围 -60000..60000' },
+            enabled: { type: 'boolean', description: '显示会话歌词' },
+            hideWhenPaused: { type: 'boolean', description: '暂停播放时隐藏会话歌词' },
+            showProgress: { type: 'boolean', description: '显示播放进度' },
             fontSize: { type: 'number', description: '字号 12..64' },
             providers: { type: 'array', items: { type: 'string', enum: ['netease', 'qq', 'kugou'] }, description: '启用的歌词源' },
             translation: { type: 'boolean', description: '显示翻译' },
             karaoke: { type: 'boolean', description: '逐字/逐行高亮' },
             ambientOpacity: { type: 'number', description: '会话背景歌词透明度 0.05..0.6' },
-            matchMode: { type: 'string', enum: ['fast', 'accurate'], description: 'fast=三源竞速；accurate=全部返回后取最佳匹配' },
+            matchMode: { type: 'string', enum: ['fast', 'accurate'], description: 'fast=快速取词，accurate=优先选择匹配度高的版本' },
             dock: { type: 'string', enum: ['auto', 'center', 'left', 'right'], description: '歌词卡自动避让模式' },
             style: { type: 'string', enum: ['capsule', 'card'], description: '胶囊或卡片形态' },
             motion: { type: 'string', enum: ['full', 'subtle', 'off'], description: '动效强度' },
@@ -451,8 +495,10 @@ export default defineTianshuPlugin({
         },
         execute: async call => {
           const next = await tune(call.args || {});
-          if (override?.manual && media) void loadLyric({ title: media.title, artist: media.artist }, { force: true });
-          return { content: `已更新：偏移 ${next.offsetMs}ms，字号 ${next.fontSize}，背景浓度 ${Math.round(next.ambientOpacity * 100)}%。`, structuredContent: next };
+          const timing = next.offsetMs ? `${next.offsetMs > 0 ? '提前' : '延后'} ${Math.abs(next.offsetMs)} ms` : '无全局偏移';
+          const display = !next.enabled ? '隐藏' : next.hideWhenPaused ? '暂停时隐藏' : '显示';
+          const note = settingsStore.persisted ? '' : '本地存储不可写，本次调整仅在当前会话有效。';
+          return { content: `会话歌词${display}，进度条${next.showProgress ? '开启' : '关闭'}，${timing}，字号 ${next.fontSize}，背景浓度 ${Math.round(next.ambientOpacity * 100)}%。${note}`, structuredContent: next };
         },
       },
     ];
@@ -463,53 +509,55 @@ export default defineTianshuPlugin({
         case 'snapshot':
           return snapshot();
         case 'settings:set':
-          return { settings: await tune(data.settings || {}), ...(data.refresh ? {} : {}) };
+          return { settings: await tune(data.settings || {}), persisted: settingsStore.persisted };
         case 'lyric:refresh':
           if (media) {
-            await loadLyric(
-              { title: media.title, artist: media.artist, album: media.album, durationMs: media.endMs },
-              {
-                force: true,
-                known: lyric.source && settings.providers.includes(lyric.source.provider) ? lyric.source : null,
-              },
-            );
+            const known = settings.providers.includes(lyric.source?.provider) ? lyric.source : null;
+            await loadLyric({ force: true, known });
           }
           return lyricPayload();
         case 'lyric:search': {
           const title = String(data.title || '').trim();
           if (!title) return { ok: false, error: '歌名不能为空' };
-          override = { title, artist: String(data.artist || '').trim(), manual: true };
-          await loadLyric({ title, artist: override.artist }, { force: true });
+          if (!await search(title, String(data.artist || '').trim())) return { ok: false, error: '曲目已切换，已取消本次检索。' };
           return lyricPayload();
         }
         case 'lyric:calibrate': {
           if (!media?.title) return { ok: false, error: '当前没有正在播放的歌曲' };
-          const track = { title: media.title, artist: media.artist, album: media.album, durationMs: media.endMs };
-          if (data.reset) {
-            trackOffset = cache.setOffset(track, 0);
-            pushLyric();
-            return { ...lyricPayload(), ok: true };
+          if (data.revision != null && data.revision !== lyricToken) return { ok: false, error: '歌词已更新，请重新选择当前句' };
+          let target = 0;
+          if (!data.reset) {
+            const line = Number.isInteger(data.lineIndex) ? lyric.lines?.[data.lineIndex] : null;
+            if (!line) return { ok: false, error: '目标句不存在' };
+            if (currentClock() === 'waiting' || media.clockSource === 'manual') {
+              media.clockSource = recovery.source = 'manual';
+              media.posMs = Math.max(0, line.t - effectiveOffset());
+              media.at = Date.now();
+              pushTick();
+              return { ...lyricPayload(), ok: true, temporary: true };
+            }
+            target = Math.ceil(line.t - livePosition() - settings.offsetMs);
+            if (Math.abs(target) > 180000) return { ok: false, error: '校准超出 ±180 秒，请检查歌曲版本或播放位置' };
           }
-          const index = Number(data.lineIndex);
-          const line = Number.isFinite(index) ? lyric.lines?.[index] : null;
-          if (!line) return { ok: false, error: '目标句不存在' };
-          const target = Math.round((line.t - livePosition() - settings.offsetMs) / 10) * 10;
-          trackOffset = cache.setOffset(track, Math.max(-180000, Math.min(180000, target)));
+          const track = calibrationKey();
+          const saved = cache.setOffset(track, target);
+          if (saved === null) return { ok: false, error: '无法保存单曲校准，请检查本地存储是否可写' };
+          trackOffset = saved;
           pushLyric();
-          log('calibrated', `${track.title} +${trackOffset}ms`);
+          pushCache();
+          log('calibrated', `${track.title} ${trackOffset}ms`);
           return { ...lyricPayload(), ok: true };
         }
         case 'override:clear':
           override = null;
-          lastKey = '';
-          if (media && !media.playing) media = null;
-          pushTick();
+          if (lastKey) void loadLyric();
+          else clearTrack();
           return { ok: true };
         case 'diagnose':
           return await runDiagnose(data);
         case 'cache:clear':
-          await cache.clear();
-          return { ok: true, cache: cache.stats() };
+          if (!cache.clear()) return { ok: false, error: '无法清空歌词缓存，请检查本地存储是否可写' };
+          return { ok: true, cache: pushCache() };
         case 'cache:stats':
           return cache.stats();
         case 'sidecar:status':
@@ -535,7 +583,8 @@ export default defineTianshuPlugin({
       tools,
       ui: { onMessage },
       dispose: async () => {
-        stopFallbackTicker();
+        diagnosis?.abort();
+        clearTrack();
         await watcher.stop();
         await cache.flush();
       },

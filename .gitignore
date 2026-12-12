@@ -16,3 +16,5 @@
 !/scratch/affinity-test.mjs
 !/scratch/host-test.mjs
 !/scratch/provider-test.mjs
+!/scratch/lyrics-test.mjs
+!/scratch/view-test.cjs

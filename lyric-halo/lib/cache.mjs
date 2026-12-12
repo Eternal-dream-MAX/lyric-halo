@@ -3,7 +3,8 @@ const MAX_ENTRIES = 240;
 function keyOf(media) {
   const text = `${media.artist || ''}|${media.title || ''}`.toLowerCase().replace(/\s+/g, ' ').trim();
   const bucket = Math.round((Number(media.durationMs) || 0) / 5000);
-  return `${text.replace(/[|]+$/, '')}|${bucket}`;
+  // Old zero-clock calibrations often contain the entire elapsed song.
+  return `${text.replace(/[|]+$/, '')}|${bucket}${media.autoClock ? '|auto' : ''}`;
 }
 
 export class LyricCache {
@@ -68,7 +69,7 @@ export class LyricCache {
         ).run();
       }
     } catch {
-      // calibration is best-effort
+      return null;
     }
     return value;
   }
@@ -129,12 +130,13 @@ export class LyricCache {
   clear() {
     if (!this.db) {
       this.memory.clear();
-      return;
+      return true;
     }
     try {
       this.db.exec('DELETE FROM lyric_cache;');
+      return true;
     } catch {
-      // ignore
+      return false;
     }
   }
 

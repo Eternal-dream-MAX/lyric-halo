@@ -18,8 +18,8 @@ async function runProvider(id, want) {
   const first = result.lines[0];
   const last = result.lines[result.lines.length - 1];
   return {
-    provider: id,
-    label: PROVIDERS[id].label,
+    provider: result.provider,
+    label: result.provider === id ? PROVIDERS[id].label : `${PROVIDERS[id].label} → ${PROVIDERS[result.provider].label}`,
     total,
     timings: result.timings,
     song: `${result.song.title} — ${result.song.artist}`,
@@ -51,8 +51,8 @@ async function main() {
       }
     }
 
-    const started = performance.now();
     try {
+      const started = performance.now();
       const raced = await resolveLyrics(want, { timeoutMs: 5000 });
       console.log(`竞速     ${ms(Math.round(performance.now() - started))}  命中 ${raced.provider}  ` +
         `attempts=${(raced.attempts || []).map(a => `${a.provider}:${a.ms}${a.ok ? '' : '(fail)'}`).join(', ')}`);
@@ -61,6 +61,7 @@ async function main() {
     }
 
     try {
+      const started = performance.now();
       const accurate = await resolveLyrics(want, { timeoutMs: 5000, mode: 'accurate' });
       console.log(`准确优先  ${ms(Math.round(performance.now() - started))}  命中 ${accurate.provider}  score=${accurate.matchScore}  ` +
         `attempts=${(accurate.attempts || []).map(a => `${a.provider}:${a.ms}${a.ok ? '' : '(fail)'}`).join(', ')}`);

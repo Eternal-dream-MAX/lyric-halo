@@ -4,84 +4,121 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>星幕歌词 · 实时测试</title>
-  <link rel="stylesheet" href="./lab.css">
+  <title>星幕歌词 · 歌词测试</title>
+  <link rel="stylesheet" href="./lab.css?v=3">
 </head>
 <body>
   <header class="top">
-    <div class="brand">
-      <span class="mark">♪</span>
-      <div>
-        <h1>星幕歌词 · 实时测试</h1>
-        <p>SMTC 会话 → 三源取词 → 输入区状态行</p>
-      </div>
-    </div>
-    <div class="pills">
-      <span class="pill" id="livePill"><i></i>WAIT</span>
-      <span class="pill" id="sidecarPill">SMTC 检测中</span>
-    </div>
+    <h1><img src="../assets/icon.svg" width="30" height="30" alt="">歌词测试</h1>
+    <button type="button" id="demoBtn" class="quiet">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v-4a8 8 0 0 1 16 0v4M4 13h2a2 2 0 0 1 2 2v4H6a2 2 0 0 1-2-2zm16 0h-2a2 2 0 0 0-2 2v4h2a2 2 0 0 0 2-2z"/></svg>
+      <span id="demoLabel">模拟播放</span>
+    </button>
   </header>
 
-  <main class="grid">
-    <section class="card live">
-      <div class="track">
-        <div class="cover" id="cover">♪</div>
-        <div class="track-meta">
-          <h2 id="title">等待播放</h2>
-          <p id="sub">在 QQ 音乐、酷狗或网易云播放歌曲</p>
+  <main>
+    <div class="monitor">
+      <section class="player" aria-label="歌词预览">
+        <div class="track">
+          <div class="cover" aria-hidden="true">
+            <svg viewBox="0 0 56 56">
+              <circle cx="28" cy="28" r="22"/><circle cx="28" cy="28" r="10"/><circle cx="28" cy="28" r="2"/>
+              <path d="M12 28a16 16 0 0 1 16-16m16 16a16 16 0 0 1-16 16M18 20a13 13 0 0 1 6-4m14 20a13 13 0 0 1-6 4"/>
+            </svg>
+            <img id="cover" alt="" hidden>
+          </div>
+          <div class="track-meta">
+            <h2 id="title">正在连接天枢</h2>
+            <p id="sub"></p>
+          </div>
+          <span id="playing"></span>
         </div>
-        <span class="badge" id="sourceBadge">--</span>
-      </div>
-
-      <div class="lyric">
-        <p class="line" id="line">歌词会出现在这里</p>
-        <p class="tr" id="tr"></p>
-        <p class="next" id="next"></p>
-      </div>
-
-      <div class="progress"><i id="bar"></i></div>
-      <div class="meta">
-        <span id="pos">0:00 / 0:00</span>
-        <span id="idx">--</span>
-        <span id="clockMode"></span>
-      </div>
-    </section>
-
-    <section class="card status">
-      <h3>会话</h3>
-      <div class="kv"><span>SMTC 侧车</span><b id="sidecar">检测中</b></div>
-      <div class="kv"><span>播放状态</span><b id="playing">--</b></div>
-      <div class="kv"><span>位置来源</span><b id="clock">--</b></div>
-      <div class="kv"><span>缓存</span><b id="cache">0 首</b></div>
-      <div class="kv"><span>匹配策略</span><b id="matchMode">fast</b></div>
-      <div class="kv"><span>状态行文本</span><b id="chip" class="chip">--</b></div>
-
-      <h3>取词</h3>
-      <div class="kv"><span>来源</span><b id="provider">--</b></div>
-      <div class="kv"><span>行数 / 逐字</span><b id="lines">--</b></div>
-      <div class="kv"><span>耗时</span><b id="timing">--</b></div>
-      <div class="kv"><span>缓存命中</span><b id="cached">--</b></div>
-      <div class="kv"><span>封面</span><b id="coverState">--</b></div>
-
-      <h3>三源尝试</h3>
-      <div class="attempts" id="attempts"></div>
-    </section>
-
-    <section class="card log-card">
-      <header class="log-head">
-        <h3>事件</h3>
+        <div class="lyric">
+          <p class="current"><span id="line"></span></p>
+          <p id="tr"></p>
+          <p id="next"></p>
+        </div>
+        <div class="progress" aria-hidden="true"><i id="bar"></i></div>
+        <div class="meta">
+          <span id="pos">0:00 / —</span>
+          <span id="idx"></span>
+        </div>
         <div class="actions">
-          <button type="button" id="refreshBtn">刷新歌词</button>
-          <button type="button" id="diagnoseBtn">测试三源</button>
-          <button type="button" id="demoBtn">模拟播放</button>
-          <button type="button" id="cacheBtn">清空缓存</button>
-          <button type="button" id="copyBtn">复制诊断</button>
+          <button type="button" id="refreshBtn" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v6h-6M4 20v-6h6m10-4a8.3 8.3 0 0 0-14.9-3M4 14a8.3 8.3 0 0 0 14.9 3"/></svg>
+            刷新歌词
+          </button>
+          <button type="button" id="diagnoseBtn" class="primary" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg>
+            测试词源
+          </button>
         </div>
-      </header>
-      <div class="log" id="log"></div>
+      </section>
+      <p id="feedback" role="status"></p>
+      <section class="sources" aria-labelledby="sourceHeading">
+        <div class="section-head">
+          <h2 id="sourceHeading">词源响应</h2>
+          <span id="attemptKind"></span>
+        </div>
+        <ul id="attempts"></ul>
+      </section>
+    </div>
+
+    <aside aria-label="诊断详情">
+      <section>
+        <h2>播放与同步</h2>
+        <dl>
+          <dt>播放器</dt><dd id="sourceBadge">—</dd>
+          <dt>系统媒体</dt><dd id="sidecar">检测中</dd>
+          <dt>位置来源</dt><dd id="clock">—</dd>
+          <dt>歌词偏移</dt><dd id="offset">—</dd>
+          <dt>输入区歌词</dt><dd id="chip">—</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>歌词详情</h2>
+        <dl>
+          <dt>歌词来源</dt><dd id="provider">—</dd>
+          <dt>匹配方式</dt><dd id="matchMode">—</dd>
+          <dt>时间标记</dt><dd id="lines">—</dd>
+          <dt>取词耗时</dt><dd id="timing">—</dd>
+          <dt>封面</dt><dd id="coverState">—</dd>
+          <dt>命中缓存</dt><dd id="cached">—</dd>
+        </dl>
+        <div class="cache-row">
+          <span><span id="cacheLabel">本地缓存</span> <b id="cache">—</b></span>
+          <button type="button" class="quiet" id="cacheBtn" disabled aria-haspopup="dialog">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></svg>
+            清空缓存
+          </button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="events" aria-labelledby="logHeading">
+      <div class="section-head">
+        <h2 id="logHeading">事件记录</h2>
+        <button type="button" id="copyBtn" class="quiet" title="不含歌名、歌手和歌词正文">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>
+          复制诊断
+        </button>
+      </div>
+      <p id="eventFeedback" role="status"></p>
+      <textarea id="report" readonly hidden aria-label="诊断报告，按 Ctrl+C 复制"></textarea>
+      <div id="log" tabindex="0" role="region" aria-labelledby="logHeading"></div>
     </section>
   </main>
 
-  <script type="module" src="./lab.mjs"></script>
+  <dialog id="confirmClear" aria-labelledby="clearTitle" aria-describedby="clearHint">
+    <form method="dialog">
+      <h2 id="clearTitle">清空歌词缓存？</h2>
+      <p id="clearHint">保留单曲校准和设置。再次播放时需要联网取词。</p>
+      <div class="actions">
+        <button type="submit" value="cancel" autofocus>取消</button>
+        <button type="submit" value="clear" class="destructive">确认清空</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="./lab.mjs?v=4"></script>
 </body>
 </html>

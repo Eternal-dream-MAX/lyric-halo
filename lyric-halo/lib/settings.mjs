@@ -19,7 +19,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   ambientOpacity: 0.34,
   tone: 'light',
   matchMode: 'fast',
-  motion: 'full',
+  motion: 'subtle',
   dock: 'auto',
   style: 'capsule',
   covers: true,
@@ -48,7 +48,7 @@ const PROVIDERS = ['netease', 'qq', 'kugou'];
 export function sanitizeSettings(input = {}) {
   const merged = { ...DEFAULT_SETTINGS };
   for (const [key, value] of Object.entries(input || {})) {
-    if (!(key in DEFAULT_SETTINGS)) continue;
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) continue;
     if (ENUMS[key]) {
       if (ENUMS[key].includes(value)) merged[key] = value;
       continue;
@@ -85,6 +85,7 @@ export class SettingsStore {
         this.db = null;
       }
     }
+    this.persisted = Boolean(this.db);
   }
 
   load() {
@@ -105,8 +106,9 @@ export class SettingsStore {
         this.db.prepare(
           'INSERT INTO settings (id, json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json',
         ).run(JSON.stringify(this.value));
+        this.persisted = true;
       } catch {
-        // persistence is best-effort
+        this.persisted = false;
       }
     }
     return this.value;

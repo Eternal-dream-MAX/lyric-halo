@@ -1,10 +1,11 @@
 const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 const META_TAG = /^\[(ti|ar|al|by|offset|length|kana|tool|re|ve):(.*)\]$/i;
-const CREDIT_LINE = /^(?:(?:作词|作曲|编曲|制作人|监制|混音|母带|吉他|贝斯|鼓|和声|录音|配唱|词|曲|OP|SP|出品|发行|策划|统筹|演唱|原唱|翻唱|弦乐|录音师|混音师|人声|配器|编程|钢琴|键盘|制作|企划|宣传|封面|设计|导演)(?:编写|制作人|编辑|工程师|助理|统筹|监制|设计|人|师)?|(?:Mixing|Mastering|Recording|String|Vocal|Editing|Producer|Composer|Lyricist|Arranger|Guitar|Bass|Drums|Vocals|Backing|Piano|Keyboard|Strings|Engineer|Studio|Mix|Master|Produced|Written|Composed|Lyrics|Music)(?:\s+[A-Za-z]+){0,3})\s*[:：]/i;
+const CREDIT_LINE = /^(?:(?:作词|作曲|编曲|制作人|监制|混音|母带|吉他|贝斯|鼓|和声|合声|录音|配唱|词|曲|OP|SP|出品|发行|策划|统筹|演唱|原唱|翻唱|弦乐|录音师|混音师|人声|配器|编程|钢琴|键盘|制作|企划|宣传|封面|设计|导演)(?:编写|制作人|编辑|工程师|工程|助理|统筹|监制|设计|人|师)?|(?:Mixing|Mastering|Recording|String|Vocal|Editing|Producer|Composer|Lyricist|Arranger|Guitar|Bass|Drums|Vocals|Backing|Piano|Keyboard|Strings|Engineer|Studio|Mix|Master|Produced|Written|Composed|Lyrics|Music)(?:\s+[A-Za-z]+){0,3})\s*[:：]/i;
 const JUNK_LINE = /(?:听歌就在|星曜计划|未经著作权人许可|不得翻唱|翻录或使用|版权方要求|该歌曲为正版|酷狗首发)/i;
-const YRC_LINE = /^\[(\d+),(\d+)\](.*)$/;
-const YRC_WORD = /\((\d+),(\d+),\d+\)([^()]*)/g;
+const TIMED_LINE = /^\[(\d+),(\d+)\](.*)$/;
+const YRC_WORD = /\((\d+),(\d+),\d+\)/g;
+const KRC_WORD = /<(\d+),(\d+),\d+>/g;
 
 function fraction(raw) {
   if (raw === undefined) return 0;
@@ -17,70 +18,50 @@ function toMs(m, s, f) {
   return Number(m) * 60000 + Number(s) * 1000 + fraction(f);
 }
 
-function cleanText(text) {
-  return text.replace(/\r/g, '').replace(/\s+$/g, '').trim();
-}
-
 function parseStandardLine(line) {
-  TIME_TAG.lastIndex = 0;
-  const stamps = [];
-  let match;
-  while ((match = TIME_TAG.exec(line))) stamps.push(toMs(match[1], match[2], match[3]));
+  const stamps = [...line.matchAll(TIME_TAG)].map(m => toMs(m[1], m[2], m[3]));
   if (!stamps.length) return null;
-  const body = line.replace(TIME_TAG, '');
+  const body = line.replace(TIME_TAG, '').trim();
+  const text = body.replace(WORD_TAG, '').trim();
+  if (text === body) return { stamps, text };
+
+  // An enhanced LRC marker ends the preceding syllable and starts the next.
   const words = [];
   let cursor = 0;
-  let word;
-  let plain = '';
-  WORD_TAG.lastIndex = 0;
-  let lastIndex = 0;
-  while ((word = WORD_TAG.exec(body))) {
-    const chunk = body.slice(lastIndex, word.index);
-    plain += chunk;
-    if (chunk) words.push({ t: toMs(word[1], word[2], word[3]), text: chunk, d: 0 });
-    lastIndex = word.index + word[0].length;
-    cursor = lastIndex;
+  let t = stamps[0];
+  for (const tag of body.matchAll(WORD_TAG)) {
+    const next = toMs(tag[1], tag[2], tag[3]);
+    if (next < t) return { stamps, text };
+    const chunk = body.slice(cursor, tag.index);
+    if (chunk) words.push({ t, text: chunk, d: next - t });
+    t = next;
+    cursor = tag.index + tag[0].length;
   }
-  const tail = body.slice(lastIndex);
-  plain += tail;
-  if (words.length) {
-    if (tail) words.push({ t: null, text: tail, d: 0 });
-    for (let i = 0; i < words.length; i++) {
-      const next = words[i + 1];
-      words[i].d = next && next.t !== null ? Math.max(0, next.t - words[i].t) : 0;
-    }
-  }
-  return { stamps, text: cleanText(plain), words: words.length ? words : null };
+  if (cursor < body.length) words.push({ t, text: body.slice(cursor) });
+  return { stamps, text, words, end: cursor === body.length ? t : undefined };
 }
 
-function parseYrcLine(line) {
-  const head = YRC_LINE.exec(line);
+// YRC stores absolute word times, while KRC stores offsets from the line start.
+export function parseTimedLine(line, krc = false) {
+  const head = TIMED_LINE.exec(line);
   if (!head) return null;
-  const start = Number(head[1]);
-  const duration = Number(head[2]);
-  const rest = head[3];
-  const words = [];
-  let text = '';
-  let m;
-  YRC_WORD.lastIndex = 0;
-  while ((m = YRC_WORD.exec(rest))) {
-    const t = Number(m[1]);
-    const d = Number(m[2]);
-    const chunk = m[3];
-    if (!chunk) continue;
-    words.push({ t, d, text: chunk });
-    text += chunk;
-  }
-  if (!text) return null;
-  return { start, duration, text: cleanText(text), words };
+  const t = Number(head[1]);
+  const body = head[3].trim();
+  const pattern = krc ? KRC_WORD : YRC_WORD;
+  const tags = [...body.matchAll(pattern)];
+  const words = tags.map((tag, i) => ({
+    t: Number(tag[1]) + (krc ? t : 0),
+    d: Number(tag[2]),
+    text: body.slice(tag.index + tag[0].length, tags[i + 1]?.index),
+  })).filter(word => word.text);
+  if (words.length && tags[0].index) words[0].text = body.slice(0, tags[0].index) + words[0].text;
+  return { t, end: t + Number(head[2]), text: body.replace(pattern, '').trim(), words: words.length ? words : null };
 }
 
 export function parseLrc(raw, options = {}) {
   const userOffset = Number(options.offsetMs) || 0;
   const meta = {};
   const lines = [];
-  const translations = new Map();
-  let fileOffset = 0;
 
   if (typeof raw !== 'string' || !raw.trim()) return { lines, meta };
 
@@ -93,91 +74,80 @@ export function parseLrc(raw, options = {}) {
       const key = metaMatch[1].toLowerCase();
       const value = metaMatch[2].trim();
       meta[key] = value;
-      if (key === 'offset') {
-        const parsed = Number(value);
-        if (Number.isFinite(parsed)) fileOffset = parsed;
-      }
       continue;
     }
 
-    if (YRC_LINE.test(line)) {
-      const parsed = parseYrcLine(line);
-      if (parsed) {
-        if (CREDIT_LINE.test(parsed.text)) continue;
-        lines.push({
-          t: Math.max(0, parsed.start - fileOffset - userOffset),
-          end: Math.max(0, parsed.start + parsed.duration - fileOffset - userOffset),
-          text: parsed.text,
-          words: parsed.words.map(w => ({ ...w, t: Math.max(0, w.t - fileOffset - userOffset) })),
-        });
-      }
+    const timed = parseTimedLine(line);
+    if (timed) {
+      lines.push(timed);
       continue;
     }
 
     const parsed = parseStandardLine(line);
-    if (!parsed) {
-      const transStamps = [...line.matchAll(TIME_TAG)].map(m => toMs(m[1], m[2], m[3]));
-      if (transStamps.length) translations.set(transStamps[0], cleanText(line.replace(TIME_TAG, '')));
-      continue;
-    }
-    if (CREDIT_LINE.test(parsed.text)) continue;
+    if (!parsed) continue;
     for (const stamp of parsed.stamps) {
+      const delta = stamp - parsed.stamps[0];
       lines.push({
-        t: Math.max(0, stamp - fileOffset - userOffset),
+        t: stamp,
+        end: parsed.end === undefined ? undefined : parsed.end + delta,
         text: parsed.text,
-        words: parsed.words
-          ? parsed.words.map(w => ({ ...w, t: w.t === null ? null : Math.max(0, w.t - fileOffset - userOffset) }))
-          : null,
+        words: parsed.words?.map(w => ({ ...w, t: w.t + delta })) ?? null,
       });
     }
   }
+  return { lines: cleanTimeline(lines, meta, userOffset), meta };
+}
 
-  if (translations.size) {
-    for (const line of lines) {
-      if (translations.has(line.t)) line.tr = translations.get(line.t);
-    }
-  }
-
+export function cleanTimeline(lines, meta, userOffset) {
+  const shift = userOffset + (Number.isFinite(Number(meta.offset)) ? Number(meta.offset) : 0);
   lines.sort((a, b) => a.t - b.t);
   const deduped = [];
-  const infoTitle = String(meta.ti || '').trim();
-  const infoArtist = String(meta.ar || '').trim();
+  const infoTitle = String(meta.ti || '').split(/[(（]/)[0].trim();
+  const infoArtist = String(meta.ar || '').split(/[(（]/)[0].trim();
   for (const line of lines) {
-    if (!line.text) continue;
-    if (JUNK_LINE.test(line.text)) continue;
-    if (infoTitle && line.t < 6000 && line.text.includes(infoTitle)
-      && (line.text.includes(infoArtist) || /[-–—]/.test(line.text))) continue;
+    if (!line.text || CREDIT_LINE.test(line.text) || JUNK_LINE.test(line.text)) continue;
+    if (infoTitle && infoArtist && line.t < 6000 && /[-–—]/.test(line.text)
+      && line.text.includes(infoTitle) && line.text.includes(infoArtist)) continue;
     const prev = deduped[deduped.length - 1];
-    if (prev && new Set([prev.text, line.text]).size === 1 && Math.abs(prev.t - line.t) < 80) continue;
+    if (prev && prev.text === line.text && line.t - prev.t < 80) continue;
+    if (prev?.t === line.t && !prev.tr && !line.words && /\p{Script=Han}/u.test(prev.text) !== /\p{Script=Han}/u.test(line.text)) {
+      prev.tr = line.text;
+      continue;
+    }
     deduped.push(line);
   }
   for (let i = 0; i < deduped.length; i++) {
+    const line = deduped[i];
     const next = deduped[i + 1];
-    if (deduped[i].end === undefined) deduped[i].end = next ? next.t : deduped[i].t + 6000;
-    if (next) deduped[i].end = Math.min(deduped[i].end, next.t);
-    deduped[i].end = Math.max(deduped[i].end, deduped[i].t + 300);
+    const end = Math.min(line.end ?? next?.t ?? line.t + 6000, next?.t ?? Infinity);
+    line.t = Math.max(0, line.t - shift);
+    line.end = Math.max(line.t + 1, end - shift);
+    if (line.words) {
+      for (const word of line.words) {
+        word.t = Math.max(0, word.t - shift);
+        word.d ??= line.end - word.t;
+      }
+      if (line.words.some((w, j) => w.t >= line.end || (j && w.t < line.words[j - 1].t))) line.words = null;
+    }
   }
-  return { lines: deduped, meta };
+  return deduped;
 }
 
-export function mergeTranslation(lines, translationRaw) {
+export function mergeTranslation(lines, translationRaw, options) {
   if (!translationRaw) return lines;
-  const { lines: trans } = parseLrc(translationRaw);
+  const { lines: trans } = parseLrc(translationRaw, options);
   if (!trans.length) return lines;
-  const exact = new Map(trans.map(line => [line.t, line.text]));
-  for (const line of lines) {
-    if (line.tr) continue;
-    if (exact.has(line.t)) {
-      line.tr = exact.get(line.t);
-      continue;
-    }
-    let nearest = null;
-    for (const t of trans) {
-      const delta = Math.abs(t.t - line.t);
-      if (delta <= 120 && (!nearest || delta < Math.abs(nearest.t - line.t))) nearest = t;
-    }
-    if (nearest) line.tr = nearest.text;
+  // A translation belongs to one nearest line only, even during fast passages.
+  let index = 0;
+  const matches = new Map();
+  for (const { t, text } of trans) {
+    while (index + 1 < lines.length && Math.abs(lines[index + 1].t - t) < Math.abs(lines[index].t - t)) index++;
+    const line = lines[index];
+    if (!line || line.tr || line.text === text || text === '//') continue;
+    const distance = Math.abs(line.t - t);
+    if (distance <= 120 && distance < (matches.get(line)?.distance ?? Infinity)) matches.set(line, { distance, text });
   }
+  for (const [line, match] of matches) line.tr = match.text;
   return lines;
 }
 

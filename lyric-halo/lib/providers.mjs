@@ -16,12 +16,14 @@ function withTimeout(ms, signal) {
 
 async function getJson(fetchImpl, url, init = {}, timeoutMs = 2600, signal) {
   const started = performance.now();
-  const res = await fetchImpl(url, { ...init, signal: withTimeout(timeoutMs, signal) });
+  signal?.throwIfAborted();
+  const res = await fetchImpl(url, { ...init, timeoutMs, signal: withTimeout(timeoutMs, signal) });
+  signal?.throwIfAborted();
   const status = Number(res?.status) || 0;
   const ok = typeof res?.ok === 'boolean' ? res.ok : status >= 200 && status < 300;
   const body = typeof res?.text === 'function' ? await res.text() : String(res?.body ?? '');
   const elapsed = Math.round(performance.now() - started);
-  if (!ok) throw new Error(`HTTP ${status || '?'} ${url}`);
+  if (!ok) throw new Error(`HTTP ${status || '?'}`);
   const trimmed = body.trim();
   if (!trimmed) throw new Error('empty response');
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
@@ -41,7 +43,7 @@ function finish(provider, song, parsed, ctx, timings, extra = {}) {
     lines: parsed.lines,
     meta: parsed.meta || {},
     wordLevel: Boolean(parsed.wordLevel || parsed.lines.some(line => line.words?.length)),
-    hasTranslation: Boolean(extra.hasTranslation),
+    hasTranslation: parsed.lines.some(line => line.tr),
     timings,
     source: extra.source || { provider, id: song.id, title: song.title, artist: song.artist, durationMs: song.durationMs },
   };
@@ -57,26 +59,15 @@ const netease = {
   async search(want, ctx) {
     const q = encodeURIComponent([want.title, want.artist].filter(Boolean).join(' '));
     const headers = { Referer: 'https://music.163.com/', 'User-Agent': UA };
-    let json;
-    let elapsed;
-    try {
-      ({ json, elapsed } = await getJson(
-        ctx.fetch,
-        `https://music.163.com/api/search/get?s=${q}&type=1&limit=10&offset=0`,
-        { headers },
-        ctx.timeoutMs,
-        ctx.signal,
-      ));
-    } catch {
-      ({ json, elapsed } = await getJson(
-        ctx.fetch,
-        `https://music.163.com/api/cloudsearch/pc?s=${q}&type=1&limit=10&offset=0`,
-        { headers },
-        ctx.timeoutMs,
-        ctx.signal,
-      ));
-    }
-    let songs = json?.result?.songs ?? [];
+    const started = performance.now();
+    const primary = await getJson(
+      ctx.fetch,
+      `https://music.163.com/api/search/get?s=${q}&type=1&limit=10&offset=0`,
+      { headers },
+      ctx.timeoutMs,
+      ctx.signal,
+    ).catch(() => null);
+    let songs = primary?.json?.result?.songs ?? [];
     if (!songs.length) {
       const fallback = await getJson(
         ctx.fetch,
@@ -86,10 +77,9 @@ const netease = {
         ctx.signal,
       );
       songs = fallback.json?.result?.songs ?? [];
-      elapsed += fallback.elapsed;
     }
     return {
-      elapsed,
+      elapsed: Math.round(performance.now() - started),
       candidates: songs.map(song => ({
         id: String(song.id),
         title: cleanName(song.name),
@@ -125,16 +115,29 @@ const netease = {
     }
     const yrc = json?.yrc?.lyric;
     const lrc = json?.lrc?.lyric;
-    const raw = yrc || lrc;
-    if (!raw) throw new Error('lyric is empty');
-    const parsed = parseLrc(raw, { offsetMs: ctx.offsetMs });
-    if (json?.tlyric?.lyric) mergeTranslation(parsed.lines, json.tlyric.lyric);
+    if (!yrc && !lrc) throw new Error('lyric is empty');
+    const timed = yrc && parseLrc(yrc, ctx);
+    const plain = lrc && parseLrc(lrc, ctx);
+    const parsed = timed && (!plain || !timelineIssue(timed, song)) ? timed : plain;
+    if (parsed === timed && json?.ytlrc?.lyric) mergeTranslation(parsed.lines, json.ytlrc.lyric, ctx);
+    const translation = json?.tlyric?.lyric;
+    if (translation) {
+      // NetEase translations often use the LRC clock, not the YRC word clock.
+      if (parsed === timed && plain) {
+        mergeTranslation(plain.lines, translation, ctx);
+        for (const line of timed.lines) {
+          if (line.tr) continue;
+          const original = plain.lines.find(l => l.tr && l.text === line.text && Math.abs(l.t - line.t) < 2000);
+          if (original) line.tr = original.tr;
+        }
+      }
+      mergeTranslation(parsed.lines, translation, ctx);
+    }
     return finish('netease', song, parsed, ctx, {
       searchMs,
       lyricMs: Math.round(performance.now() - started),
       totalMs: searchMs + Math.round(performance.now() - started),
     }, {
-      hasTranslation: Boolean(json?.tlyric?.lyric),
       source: { provider: 'netease', id: song.id, title: song.title, artist: song.artist, durationMs: song.durationMs, coverUrl },
     });
   },
@@ -158,29 +161,32 @@ const qq = {
     const q = encodeURIComponent([want.title, want.artist].filter(Boolean).join(' '));
     const { json, elapsed } = await getJson(
       ctx.fetch,
-      `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${q}&format=json&n=10&p=1&cr=1&g_tk=5381`,
+      `https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=${q}&format=json`,
       { headers: { Referer: 'https://y.qq.com/', 'User-Agent': UA } },
       ctx.timeoutMs,
       ctx.signal,
     );
-    const songs = json?.data?.song?.list ?? [];
+    const songs = json?.data?.song?.itemlist ?? [];
     return {
       elapsed,
       candidates: songs.map(song => ({
-        id: song.songmid ?? String(song.songid ?? ''),
-        songId: song.songid,
-        title: cleanName(song.songname),
-        artist: cleanName((song.singer || []).map(a => a.name).join('/')),
-        durationMs: (song.interval || 0) * 1000,
-        album: cleanName(song.albumname || ''),
-        albumMid: song.albummid,
-        coverUrl: song.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${song.albummid}.jpg` : '',
+        id: song.mid,
+        title: cleanName(song.name),
+        artist: cleanName(song.singer),
       })).filter(song => song.id),
     };
   },
 
   async byId(song, ctx, searchMs = 0) {
     const started = performance.now();
+    // Suggestions have no album or duration. A missing cover must not discard good lyrics.
+    const metadata = song.coverUrl ? null : getJson(
+      ctx.fetch,
+      `https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?songmid=${encodeURIComponent(song.id)}&format=json`,
+      { headers: { Referer: 'https://y.qq.com/', 'User-Agent': UA } },
+      Math.min(ctx.timeoutMs, 750),
+      ctx.signal,
+    ).then(res => res.json?.data?.[0]).catch(() => null);
     const { json, elapsed } = await getJson(
       ctx.fetch,
       `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(song.id)}&format=json&nobase64=1&g_tk=5381`,
@@ -191,13 +197,18 @@ const qq = {
     const raw = typeof json?.lyric === 'string' ? json.lyric : '';
     if (!raw) throw new Error('lyric is empty');
     const parsed = parseLrc(raw, { offsetMs: ctx.offsetMs });
-    if (json?.trans) mergeTranslation(parsed.lines, json.trans);
+    if (json?.trans) mergeTranslation(parsed.lines, json.trans, ctx);
+    const detail = await metadata;
+    if (detail?.mid === song.id) {
+      const album = detail.album;
+      song = { ...song, durationMs: (detail.interval || 0) * 1000, album: cleanName(album?.name),
+        coverUrl: album?.mid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${album.mid}.jpg` : '' };
+    }
     return finish('qq', song, parsed, ctx, {
       searchMs,
       lyricMs: Math.round(performance.now() - started),
       totalMs: searchMs + Math.round(performance.now() - started),
     }, {
-      hasTranslation: Boolean(json?.trans),
       source: { provider: 'qq', id: song.id, title: song.title, artist: song.artist, durationMs: song.durationMs, coverUrl: song.coverUrl || '' },
     });
   },
@@ -276,7 +287,7 @@ const kugou = {
       artist: cleanName(item.singer),
       durationMs: item.duration || 0,
     }));
-    const picked = pickBest(song, candidates, 0.5) || candidates[0];
+    const picked = pickBest(song, candidates, 0.5);
     if (!picked) throw new Error('no lyric candidate');
     return { picked, elapsed };
   },
@@ -288,7 +299,6 @@ const kugou = {
       lyricMs: elapsed,
       totalMs: searchMs + elapsed,
     }, {
-      hasTranslation: false,
       source: {
         provider: 'kugou',
         id: source.id,
@@ -352,7 +362,6 @@ const lrclib = {
       lyricMs: 0,
       totalMs: elapsed,
     }, {
-      hasTranslation: false,
       source: { provider: 'lrclib', id: best.id, title: best.title, artist: best.artist, durationMs: best.durationMs, album: best.album, coverUrl: '' },
     });
   },
@@ -369,10 +378,10 @@ export function timelineIssue(result, want) {
   const lines = result.lines || [];
   if (!lines.length) return 'empty timeline';
   const span = lines[lines.length - 1].end || 0;
-  if (lines.length < 6 && (!want.durationMs || want.durationMs < 60000)) return 'too few lines';
-  if (span < 20000) return 'timeline too short';
-  if (want.durationMs > 60000 && span < want.durationMs * 0.45) return 'timeline far shorter than track';
-  if (want.durationMs > 60000 && span > want.durationMs * 1.35) return 'timeline longer than track';
+  const duration = Number(want.durationMs);
+  if (lines.length < (duration > 0 && duration < 30000 ? 2 : 3)) return 'too few lines';
+  if (span < (duration > 0 ? duration * 0.45 : 20000)) return 'timeline too short';
+  if (duration > 0 && span > Math.max(duration * 1.35, duration + 6000)) return 'timeline longer than track';
   for (let i = 1; i < lines.length; i++) if (lines[i].t < lines[i - 1].t - 5) return 'timeline not monotonic';
   return null;
 }
@@ -382,173 +391,91 @@ function score(result, want) {
   return Math.min(1, base + (result.wordLevel ? 0.02 : 0));
 }
 
-/**
- * Resolve lyrics. `mode: 'accurate'` runs all providers and keeps the best match;
- * the default races them and returns the first timeline that passes the quality gate.
- */
+/** Fast mode holds its first result only while the player's own source is pending. */
 export async function resolveLyrics(want, options = {}) {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const enabled = (options.providers?.length ? options.providers : PROVIDER_ORDER).filter(id => PROVIDERS[id]);
-  const timeoutMs = options.timeoutMs ?? 2800;
-  const accurate = options.mode === 'accurate';
+  if (!enabled.length) throw new Error('no providers enabled');
+  options.signal?.throwIfAborted();
+  const prefer = enabled.includes(options.prefer) ? options.prefer : null;
+  const accurate = options.mode === 'accurate' || options.diagnose;
   const attempts = [];
-  const baseCtx = { fetch: fetchImpl, timeoutMs, offsetMs: options.offsetMs || 0 };
-  // Source affinity: when a platform's own player is the media source, its lyric file is
-  // the one the user is reading inside that app, so its line boundaries are ground truth.
-  const prefer = options.prefer && enabled.includes(options.prefer) ? options.prefer : null;
-  const affinityGraceMs = Number(options.affinityGraceMs ?? 900);
-
-  if (options.known?.provider && PROVIDERS[options.known.provider]) {
-    const provider = PROVIDERS[options.known.provider];
-    try {
-      const started = performance.now();
-      const result = await provider.byId(options.known, { ...baseCtx, signal: options.signal }, 0);
-      attempts.push({ provider: provider.id, ok: true, ms: Math.round(performance.now() - started), direct: true });
-      return { ...result, attempts };
-    } catch (error) {
-      attempts.push({ provider: provider.id, ok: false, ms: 0, direct: true, error: String(error?.message || error) });
-    }
-  }
-
-  if (accurate) {
-    return new Promise((resolve, reject) => {
-      const results = [];
-      let pending = enabled.length;
-      let timer = null;
-      let done = false;
-
-      const finish = () => {
-        if (done) return;
-        done = true;
-        if (timer) clearTimeout(timer);
-        if (!results.length) {
-          const fbStarted = performance.now();
-          PROVIDERS.lrclib.resolve(want, { ...baseCtx, signal: options.signal })
-            .then(result => {
-              const issue = timelineIssue(result, want);
-              if (issue) throw new Error(issue);
-              attempts.push({ provider: 'lrclib', ok: true, ms: Math.round(performance.now() - fbStarted), fallback: true });
-              resolve({ ...result, attempts });
-            })
-            .catch(error => {
-              attempts.push({ provider: 'lrclib', ok: false, ms: Math.round(performance.now() - fbStarted), fallback: true, error: String(error?.message || error) });
-              reject(Object.assign(new Error('all providers failed'), { attempts }));
-            });
-          return;
-        }
-        results.sort((a, b) =>
-          b.matchScore - a.matchScore ||
-          Number(b.result.wordLevel) - Number(a.result.wordLevel) ||
-          a.ms - b.ms);
-        resolve({ ...results[0].result, attempts });
-      };
-
-      if (!enabled.length) {
-        reject(new Error('no providers enabled'));
-        return;
-      }
-
-      enabled.forEach((id, index) => {
-        const provider = PROVIDERS[id];
-        const started = performance.now();
-        provider.resolve(want, { ...baseCtx, signal: options.signal })
-          .then(result => {
-            const issue = timelineIssue(result, want);
-            if (issue) throw new Error(issue);
-            const ms = Math.round(performance.now() - started);
-            const matchScore = Math.max(0, score(result, want) + (prefer && id === prefer ? 0.06 : 0));
-            attempts.push({ provider: id, ok: true, ms, matchScore: Number(matchScore.toFixed(3)) });
-            results.push({ result: { ...result, matchScore }, matchScore, ms });
-            if (!timer) timer = setTimeout(finish, 450);
-          })
-          .catch(error => {
-            attempts.push({ provider: id, ok: false, ms: Math.round(performance.now() - started), error: String(error?.message || error) });
-          })
-          .finally(() => {
-            pending -= 1;
-            if (pending === 0) finish();
-          });
-      });
-    });
-  }
-
   const controller = new AbortController();
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let failed = 0;
-    let held = null;
-    let graceTimer = null;
+  const ctx = {
+    fetch: options.fetch ?? globalThis.fetch,
+    timeoutMs: options.timeoutMs ?? 2800,
+    offsetMs: options.offsetMs || 0,
+    signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
+  };
 
-    const fallbackToLrclib = () => {
-      if (settled) return;
-      const fallback = PROVIDERS.lrclib;
-      if (!fallback) {
-        settled = true;
-        reject(Object.assign(new Error('all providers failed'), { attempts }));
-        return;
+  async function attempt(id, flags = {}) {
+    const started = performance.now();
+    const info = { provider: id, ...flags };
+    try {
+      const result = flags.direct
+        ? await PROVIDERS[id].byId(options.known, ctx)
+        : await PROVIDERS[id].resolve(want, ctx);
+      const issue = timelineIssue(result, want);
+      if (issue) throw new Error(issue);
+      if (ctx.signal.aborted) return null;
+      const matchScore = Number(score(result, want).toFixed(3));
+      const ms = Math.round(performance.now() - started);
+      attempts.push({ ...info, ok: true, ms, matchScore, timings: result.timings });
+      return { ...result, matchScore };
+    } catch (error) {
+      if (!ctx.signal.aborted) {
+        attempts.push({ ...info, ok: false, ms: Math.round(performance.now() - started), error: String(error?.message || error) });
       }
-      const fbStarted = performance.now();
-      fallback.resolve(want, { ...baseCtx, signal: controller.signal })
-        .then(result => {
-          const issue = timelineIssue(result, want);
-          if (issue) throw new Error(issue);
-          attempts.push({ provider: 'lrclib', ok: true, ms: Math.round(performance.now() - fbStarted), fallback: true });
-          if (settled) return;
-          settled = true;
-          resolve({ ...result, attempts });
-        })
-        .catch(error => {
-          attempts.push({ provider: 'lrclib', ok: false, ms: Math.round(performance.now() - fbStarted), fallback: true, error: String(error?.message || error) });
-          if (settled) return;
-          settled = true;
-          reject(Object.assign(new Error('all providers failed'), { attempts }));
-        });
-    };
-
-    const accept = result => {
-      if (settled) return;
-      settled = true;
-      if (graceTimer) clearTimeout(graceTimer);
-      graceTimer = null;
-      controller.abort();
-      resolve({ ...result, attempts });
-    };
-
-    const releaseHeld = () => {
-      if (!held) return;
-      const result = held;
-      held = null;
-      accept(result);
-    };
-
-    for (const id of enabled) {
-      const provider = PROVIDERS[id];
-      const started = performance.now();
-      provider.resolve(want, { ...baseCtx, signal: controller.signal })
-        .then(result => {
-          const issue = timelineIssue(result, want);
-          if (issue) throw new Error(issue);
-          const ms = Math.round(performance.now() - started);
-          attempts.push({ provider: id, ok: true, ms, timings: result.timings });
-          if (settled) return;
-          if (!prefer || id === prefer) {
-            accept(result);
-            return;
-          }
-          // Hold the race winner briefly so the playing platform's own lyrics can win.
-          if (!held) held = result;
-          if (!graceTimer) graceTimer = setTimeout(releaseHeld, affinityGraceMs);
-        })
-        .catch(error => {
-          attempts.push({ provider: id, ok: false, ms: Math.round(performance.now() - started), error: String(error?.message || error) });
-          failed += 1;
-          if (id === prefer) {
-            releaseHeld();
-            return;
-          }
-          if (failed === enabled.length && !settled) fallbackToLrclib();
-        });
+      return null;
     }
-    if (!enabled.length) reject(new Error('no providers enabled'));
+  }
+
+  if (enabled.includes(options.known?.provider) && PROVIDERS[options.known.provider].byId) {
+    const direct = await attempt(options.known.provider, { direct: true });
+    options.signal?.throwIfAborted();
+    if (direct) return { ...direct, attempts };
+  }
+
+  const best = await new Promise((resolve, reject) => {
+    let pending = enabled.length;
+    let waitingForPlayer = Boolean(prefer);
+    let winner = null;
+    let timer;
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(options.signal.reason);
+    };
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    const finish = () => {
+      options.signal?.removeEventListener('abort', cancel);
+      clearTimeout(timer);
+      if (winner) controller.abort();
+      resolve(winner);
+    };
+    const rank = result => result.matchScore + (result.provider === prefer ? 0.06 : 0);
+    for (const id of enabled) {
+      attempt(id).then(result => {
+        if (ctx.signal.aborted) return;
+        pending--;
+        if (id === prefer) waitingForPlayer = false;
+        if (result && (!winner || (!accurate && id === prefer))) {
+          winner = result;
+        } else if (result && accurate) {
+          const diff = rank(result) - rank(winner);
+          if (diff > 0 || (diff === 0 && result.wordLevel && !winner.wordLevel)) winner = result;
+        }
+        if (!pending || (winner && !accurate && !waitingForPlayer)) {
+          finish();
+        } else if (winner && !timer && !options.diagnose) {
+          timer = setTimeout(finish, accurate ? 450 : options.affinityGraceMs ?? 900);
+        }
+      });
+    }
   });
+  if (best) return { ...best, attempts };
+
+  // Only start the backup after every primary source has failed.
+  const backup = !enabled.includes('lrclib') && await attempt('lrclib', { fallback: true });
+  options.signal?.throwIfAborted();
+  if (backup) return { ...backup, attempts };
+  throw Object.assign(new Error('all providers failed'), { attempts });
 }

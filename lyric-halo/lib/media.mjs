@@ -19,18 +19,19 @@ function cleanField(value) {
 
 export function stripTrackSuffix(title) {
   return cleanField(title)
-    .replace(/\s*[-–—]\s*(QQ音乐|酷狗音乐|网易云音乐|QQMusic|KuGou|CloudMusic).*$/i, '')
-    .replace(/\s*[（(](?:live|remix|伴奏|翻自)[^）)]*[）)]\s*$/i, '');
+    .replace(/\s*[-–—]\s*(QQ音乐|酷狗音乐|网易云音乐|QQMusic|KuGou|CloudMusic).*$/i, '');
 }
 
-export function pickSession(sessions, { allowAnyMedia = false } = {}) {
+export function pickSession(sessions, { allowAnyMedia = false, currentApp } = {}) {
   if (!Array.isArray(sessions) || !sessions.length) return null;
   const usable = sessions.filter(session => cleanField(session.title) && !SELF_APP.test(session.app || ''));
-  if (!usable.length) return null;
-  const known = usable.filter(session => appInfo(session.app).provider);
-  const pool = known.length ? known : allowAnyMedia ? usable : [];
-  if (!pool.length) return null;
-  return pool.find(session => session.playing) || pool[0];
+  const eligible = allowAnyMedia ? usable : usable.filter(session => appInfo(session.app).provider);
+  const playing = eligible.filter(session => session.playing);
+  const audible = playing.filter(session => !session.windowSilent);
+  const pool = audible.length ? audible : playing.length ? playing : eligible;
+  return pool.find(session => session.app === currentApp)
+    || pool.find(session => appInfo(session.app).provider)
+    || pool[0] || null;
 }
 
 export class MediaWatcher {
@@ -62,21 +63,26 @@ export class MediaWatcher {
     }
     try {
       const proc = await this.host.sidecars.spawn('smtc', []);
+      if (this.stopped) {
+        await proc.kill();
+        return;
+      }
       this.proc = proc;
       this.setStatus('running', 'SMTC 已连接');
       void this.readStdout(proc);
       void this.readStderr(proc);
-      proc.wait().then(({ exitCode }) => {
+      proc.wait().catch(() => ({ exitCode: '?' })).then(({ exitCode }) => {
         this.proc = null;
         if (this.stopped) return;
+        this.onMedia([]);
         this.setStatus('restarting', `伴生进程退出（${exitCode}），正在重试`);
         this.restarts += 1;
         const delay = Math.min(15_000, 500 * 2 ** Math.min(this.restarts, 5));
-        setTimeout(() => void this.start(), delay);
-      }).catch(() => {
-        this.proc = null;
+        this.retry = setTimeout(() => void this.start(), delay);
+        this.retry.unref?.();
       });
     } catch (error) {
+      if (this.stopped) return;
       this.setStatus('error', `伴生进程启动失败：${error?.message || error}`);
     }
   }
@@ -86,6 +92,7 @@ export class MediaWatcher {
     const decoder = new TextDecoder();
     try {
       for await (const chunk of proc.stdout) {
+        if (proc !== this.proc) break;
         buffer += decoder.decode(chunk, { stream: true });
         let index;
         while ((index = buffer.indexOf('\n')) >= 0) {
@@ -122,6 +129,7 @@ export class MediaWatcher {
 
   async stop() {
     this.stopped = true;
+    clearTimeout(this.retry);
     const proc = this.proc;
     this.proc = null;
     if (proc) {

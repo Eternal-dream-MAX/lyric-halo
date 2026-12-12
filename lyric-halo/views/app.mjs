@@ -1,25 +1,12 @@
-import { lineIndexAt, lineProgress } from '../lib/lrc.mjs';
-import { estimate as estimateClock, sync as syncClock } from '../lib/sync.mjs';
+import { lineIndexAt } from '../lib/lrc.mjs';
+import { fillPercent } from '../lib/highlight.mjs';
+import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
+import { clockLabels, estimate as estimateClock, sync as syncClock } from '../lib/sync.mjs';
 import { dockPosition, springStep } from '../lib/spring.mjs';
 
 const HOST_MODE = window.parent !== window;
 const params = new URLSearchParams(location.search);
 const DEMO = params.has('demo') || !HOST_MODE;
-
-const DEFAULT_SETTINGS = {
-  fontSize: 24,
-  translation: true,
-  karaoke: true,
-  covers: true,
-  offsetMs: 0,
-  providers: ['netease', 'qq', 'kugou'],
-  allowAnyMedia: false,
-  ambientOpacity: 0.34,
-  matchMode: 'fast',
-  motion: 'full',
-  dock: 'auto',
-  style: 'capsule',
-};
 
 const PROVIDER_LABELS = { netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
 const PROVIDER_COLORS = { netease: '#e6404a', qq: '#31c27c', kugou: '#2ba4f7', lrclib: '#6b7280' };
@@ -72,8 +59,6 @@ const el = {
   ambientNext: document.getElementById('ambientNext'),
   ambientBar: document.getElementById('ambientBar'),
   ambientTime: document.getElementById('ambientTime'),
-  ambientIdle: document.getElementById('ambientIdle'),
-  tuneView: document.getElementById('tuneView'),
   player: document.getElementById('player'),
   tuneCover: document.getElementById('tuneCover'),
   tuneTitle: document.getElementById('tuneTitle'),
@@ -83,7 +68,11 @@ const el = {
   tuneNext: document.getElementById('tuneNext'),
   tuneBar: document.getElementById('tuneBar'),
   refreshBtn: document.getElementById('refreshBtn'),
-  tabInk: document.getElementById('tabInk'),
+  notice: document.getElementById('notice'),
+  visibilityBtn: document.getElementById('visibilityBtn'),
+  elapsed: document.getElementById('elapsed'),
+  total: document.getElementById('total'),
+  activeSource: document.getElementById('activeSource'),
   providerChips: document.getElementById('providerChips'),
   searchTitle: document.getElementById('searchTitle'),
   searchArtist: document.getElementById('searchArtist'),
@@ -102,229 +91,191 @@ const el = {
 };
 
 let view = null;
-let hello = null;
+let visible = true;
 let clock = { pos: 0, at: performance.now(), playing: false };
 let rafId = 0;
 let lastPaint = 0;
 let lastIndex = -2;
-let lastCalibIndex = -3;
-let renderFlags = '';
 let playerTab = 'display';
 const layout = { x: 0, y: 0, vx: 0, vy: 0, targetX: 0, targetY: 0, ready: false };
 let layoutRaf = 0;
 
-/* ---------- clock ---------- */
-
-function resetClock(media, smooth = true) {
+function setMedia(media, smooth = false) {
+  const prev = state.media;
+  const same = prev && media && prev.title === media.title && prev.artist === media.artist && prev.app === media.app;
+  state.media = media;
   clock = syncClock(clock, {
     posMs: media?.posMs,
     playing: media?.playing,
-    transitMs: media?.playing ? Math.max(0, Date.now() - (media?.at || Date.now())) : 0,
-  }, performance.now(), { snapThreshold: smooth ? 400 : 0 });
+    transitMs: media?.playing ? Math.max(0, Date.now() - (media.at || Date.now())) : 0,
+  }, performance.now(), { snapThreshold: smooth && same ? 400 : 0 });
 }
 
 function currentTime() {
   if (!state.media) return 0;
-  return estimateClock(clock, performance.now());
+  const pos = estimateClock(clock, performance.now());
+  return state.media.endMs > 0 ? Math.min(pos, state.media.endMs) : pos;
 }
 
-/** Global slider offset plus this track's saved calibration. */
 function currentOffset() {
-  return (Number(state.settings.offsetMs) || 0) + (Number(state.lyric?.trackOffset) || 0);
+  return state.settings.offsetMs + (state.lyric.trackOffset || 0);
 }
 
-function duration() {
-  if (state.media?.endMs > 0) return state.media.endMs;
-  const lines = state.lyric.lines || [];
-  return lines.length ? lines[lines.length - 1].end + 800 : 0;
+function offsetLabel(value) {
+  return value ? `${value > 0 ? '提前' : '延后'} ${Math.abs(value)} ms` : '0 ms';
 }
 
-/* ---------- host bridge ---------- */
+let noticeTimer;
+function notify(text) {
+  el.notice.textContent = text;
+  el.notice.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { el.notice.hidden = true; }, 2600);
+}
 
 async function send(action, payload = {}) {
-  if (!view) return demoReply(action, payload);
   try {
+    if (DEMO) return demoReply(action, payload);
     return await view.ask({ action, ...payload });
   } catch (error) {
-    el.searchHint.textContent = String(error?.message || error);
+    notify(error?.message || '未能连接天枢，请重新打开歌词设置。');
     return null;
   }
 }
 
 function demoReply(action, payload) {
-  if (action === 'settings:set') {
-    Object.assign(state.settings, payload.settings || {});
-    applySettings(state.settings);
-    return { settings: state.settings };
-  }
-  if (action === 'lyric:search') {
-    const title = String(payload.title || '夜色降落');
-    state.media = { title, artist: payload.artist || '星幕计划', playing: true, posMs: 26800, endMs: 52000, source: 'netease', sourceLabel: '演示', at: Date.now() };
-    state.lyric = { status: 'ready', provider: 'netease', providerLabel: '网易云音乐', lines: DEMO_LINES, offsetMs: 0, cached: false, cover: demoCover() };
-    resetClock(state.media, false);
-    renderAll();
-    return state.lyric;
-  }
-  if (action === 'diagnose') {
-    return {
-      ok: true,
-      provider: 'kugou',
-      lines: DEMO_LINES.length,
-      elapsedMs: 188,
-      attempts: [
-        { provider: 'netease', ok: true, ms: 226 },
-        { provider: 'qq', ok: true, ms: 392 },
-        { provider: 'kugou', ok: true, ms: 175 },
-      ],
-    };
-  }
-  if (action === 'cache:clear') return { ok: true };
-  if (action === 'lyric:calibrate') {
-    const lines = state.lyric?.lines || [];
-    if (payload.reset) {
-      state.lyric.trackOffset = 0;
-      return { ...state.lyric, ok: true };
+  switch (action) {
+    case 'settings:set': return { settings: state.settings };
+    case 'lyric:search':
+    case 'override:clear': {
+      const manual = action === 'lyric:search';
+      setMedia({ ...state.media, title: payload.title || '夜色降落', artist: payload.artist || '星幕计划',
+        posMs: currentTime(), at: Date.now() });
+      return { ...state.lyric, manual, trackOffset: 0 };
     }
-    const line = lines[Number(payload.lineIndex)];
-    if (!line) return { ok: false, error: '目标句不存在' };
-    const raw = currentTime();
-    state.lyric.trackOffset = Math.max(-180000, Math.min(180000,
-      Math.round((line.t - raw - (state.settings.offsetMs || 0)) / 10) * 10));
-    return { ...state.lyric, ok: true };
+    case 'lyric:refresh':
+      return state.lyric;
+    case 'lyric:calibrate': {
+      const raw = state.lyric.lines[payload.lineIndex]?.t - currentTime() - state.settings.offsetMs;
+      return { ...state.lyric, ok: true, trackOffset: payload.reset ? 0 : Math.ceil(raw) };
+    }
+    case 'diagnose':
+      return { ok: true, provider: state.settings.providers[0], lines: DEMO_LINES.length, elapsedMs: 226,
+        attempts: state.settings.providers.map((provider, i) => ({ provider, ok: true, ms: [226, 392, 175][i] })) };
+    case 'cache:clear': return { ok: true, cache: { entries: 0 } };
   }
-  return { ok: true };
 }
 
 async function boot() {
-  if (HOST_MODE) {
+  if (!DEMO) {
     const { createTpiViewClient } = await import('../tpi-view.mjs');
     view = createTpiViewClient();
-    hello = await view.ready();
+    const hello = await view.ready();
     state.mode = hello.view === 'tune' ? 'tune' : 'ambient';
-    view.onPush(message => handlePush(message));
-    view.onVisibilityChange(({ visible }) => {
-      if (visible) {
-        if (state.media) resetClock(state.media, false);
-        void refreshSnapshot();
-        if (state.media?.playing) startLoop(); else paint();
-      } else {
-        stopLoop();
-      }
+    view.onPush(handlePush);
+    view.onVisibilityChange(event => {
+      visible = event.visible;
+      if (visible) void refreshSnapshot();
+      else { stopLoop(); void flushSettings(); }
     });
   } else {
     state.mode = params.get('mode') === 'tune' ? 'tune' : 'ambient';
-  }
-
-  el.body.dataset.mode = state.mode;
-  syncTuneHeight();
-  applySettings(state.settings);
-  renderProviderChips();
-
-  if (DEMO) {
     buildDemoShell();
-    state.media = {
-      title: '夜色降落',
-      artist: '星幕计划',
-      playing: true,
-      posMs: 26800,
-      endMs: 52000,
-      source: 'netease',
-      sourceLabel: '演示',
-      at: Date.now(),
-    };
-    state.lyric = { status: 'ready', provider: 'netease', providerLabel: '网易云音乐', lines: DEMO_LINES, offsetMs: 0, cached: false, cover: demoCover() };
+    setMedia({ title: '夜色降落', artist: '星幕计划', playing: true, posMs: 26800,
+      endMs: 52000, source: 'netease', sourceLabel: '演示', at: Date.now() });
+    state.lyric = { status: 'ready', provider: 'netease', providerLabel: '网易云音乐', lines: DEMO_LINES,
+      trackOffset: 0, cached: false, cover: demoCover() };
     state.sidecar = { state: 'running', message: '演示模式' };
     state.cache = { entries: 1 };
-    resetClock(state.media, false);
-    renderAll();
   }
-
-  await refreshSnapshot();
-  layoutAmbient(true);
-  if (el.ambientCard && typeof ResizeObserver === 'function') {
+  el.body.dataset.mode = state.mode;
+  if (state.mode === 'ambient') {
     new ResizeObserver(() => layoutAmbient()).observe(el.ambientCard);
   }
-  startLoop();
+  if (DEMO) applySettings(state.settings);
+  else await refreshSnapshot();
 }
 
 async function refreshSnapshot() {
   const snapshot = await send('snapshot');
-  if (snapshot) applySnapshot(snapshot);
-}
-
-function applySnapshot(snapshot) {
-  if (snapshot.settings) {
-    state.settings = { ...DEFAULT_SETTINGS, ...snapshot.settings };
-    applySettings(state.settings);
-  }
-  if (snapshot.media !== undefined) {
-    state.media = snapshot.media;
-    resetClock(snapshot.media, false);
-  }
+  if (!snapshot || snapshot.lyric?.revision < state.lyric.revision) return;
+  setMedia(snapshot.media);
   if (snapshot.lyric) state.lyric = snapshot.lyric;
   if (snapshot.sidecar) state.sidecar = snapshot.sidecar;
   if (snapshot.cache) state.cache = snapshot.cache;
   if (snapshot.providers) state.providers = snapshot.providers;
-  renderAll();
-  if (state.media?.playing) startLoop();
+  applySettings(snapshot.settings, snapshot.settingsPersisted);
 }
 
 function handlePush(message) {
-  if (!message || typeof message !== 'object') return;
+  if (!message || !visible) return;
   if (message.type === 'tick') {
-    state.media = message.media;
-    if (message.settings) state.settings = { ...state.settings, ...message.settings };
-    if (message.sidecar) state.sidecar = message.sidecar;
-    resetClock(message.media);
-    renderHeader();
-    renderIdle();
-    renderStatus();
-    if (state.media?.playing) startLoop(); else { stopLoop(); paint(); }
-    return;
-  }
-  if (message.type === 'lyric') {
-    state.lyric = message.lyric || { status: 'idle', lines: [] };
-    renderAll();
-    if (state.media?.playing) startLoop(); else paint();
-    return;
-  }
-  if (message.type === 'settings') {
-    state.settings = { ...state.settings, ...message.settings };
-    applySettings(state.settings);
+    const prev = state.media;
+    const media = message.media;
+    const changed = prev?.title !== media?.title || prev?.artist !== media?.artist ||
+      prev?.sourceLabel !== media?.sourceLabel || prev?.playing !== media?.playing ||
+      prev?.clockSource !== media?.clockSource;
+    setMedia(media, true);
+    if (message.sidecar?.state && state.sidecar.state !== message.sidecar.state) {
+      state.sidecar = message.sidecar;
+      renderStatus();
+    }
+    if (changed) {
+      renderHeader();
+      renderIdle();
+      paint(true);
+      if (!el.ambientView.hidden) measureLine();
+    }
+    if (state.media?.playing) startLoop();
+    else { stopLoop(); paint(); }
+  } else if (message.type === 'lyric') {
+    acceptLyric(message.lyric);
+  } else if (message.type === 'cache') {
+    state.cache = message.cache;
+    el.cacheText.textContent = `${state.cache.entries} 首`;
+  } else if (message.type === 'settings') {
+    applySettings(message.settings, message.persisted);
   }
 }
 
-/* ---------- render ---------- */
+function acceptLyric(lyric) {
+  if (!lyric || lyric.revision < state.lyric.revision) return;
+  state.lyric = lyric;
+  renderAll();
+}
 
 function renderAll() {
   renderHeader();
   renderIdle();
   renderStatus();
-  renderCurrent(true);
-  renderCalib(true);
-  paint();
+  paint(true);
+  if (state.media?.playing) startLoop();
+  else stopLoop();
 }
 
 function renderHeader() {
   const media = state.media;
   const title = media?.title || '等待播放';
   const sub = media
-    ? [media.artist, media.sourceLabel].filter(Boolean).join(' · ')
+    ? [media.artist, media.sourceLabel, state.lyric.manual ? '手动配词' : '', media.playing ? '' : '已暂停'].filter(Boolean).join(' · ')
     : 'QQ 音乐 · 酷狗音乐 · 网易云音乐';
-  el.ambientTitle.textContent = title;
-  el.ambientSub.textContent = sub || '系统媒体';
-  el.tuneTitle.textContent = title;
-  el.tuneSub.textContent = sub || '系统媒体';
-  applyCover(el.ambientCover, state.lyric.cover, media?.source);
-  applyCover(el.tuneCover, state.lyric.cover, media?.source);
+  el.body.classList.toggle('paused', !media?.playing);
+  const tune = state.mode === 'tune';
+  const heading = tune ? el.tuneTitle : el.ambientTitle;
+  heading.textContent = heading.title = title;
+  (tune ? el.tuneSub : el.ambientSub).textContent = sub;
+  const cover = tune ? el.tuneCover : el.ambientCover;
+  cover.hidden = !state.settings.covers;
+  applyCover(cover, state.lyric.cover, media?.source);
+  el.ambientCard.querySelector('.now-label').textContent = media?.playing ? '播放中' : '已暂停';
 }
 
 function applyCover(node, cover, provider) {
   if (!node) return;
   node.style.setProperty('--cover-color', PROVIDER_COLORS[provider] || '#10a37f');
-  const key = `${cover || ''}|${state.settings.covers ? 1 : 0}`;
-  if (node.__coverKey === key) return;
-  node.__coverKey = key;
+  if (!state.settings.covers || (!DEMO && !/^data:image\/(jpeg|png|webp|gif|avif);base64,/i.test(cover))) cover = null;
+  if (node.__coverKey === cover) return;
+  node.__coverKey = cover;
   const token = (node.__coverToken || 0) + 1;
   node.__coverToken = token;
   if (!state.settings.covers || !cover) {
@@ -347,42 +298,17 @@ function applyCover(node, cover, provider) {
 }
 
 function renderIdle() {
-  const lines = state.lyric?.lines || [];
-  const ready = state.lyric?.status === 'ready' && lines.length > 0;
-  el.ambientView.classList.toggle('is-idle', !ready);
-  if (ready) {
-    requestAnimationFrame(() => layoutAmbient(!layout.ready));
-    return;
-  }
-  const idleTitle = el.ambientIdle.querySelector('.idle-title');
-  const idleCopy = el.ambientIdle.querySelector('.idle-copy');
-  if (state.lyric?.status === 'loading') {
-    idleTitle.textContent = '正在取词';
-    idleCopy.textContent = '三源并发检索，先返回的合格结果优先。';
-  } else if (state.lyric?.status === 'notfound') {
-    idleTitle.textContent = '没有匹配到歌词';
-    idleCopy.textContent = '可点输入框上方「歌词」手动检索。';
-  } else {
-    idleTitle.textContent = '星幕待机';
-    idleCopy.textContent = '在 QQ 音乐、酷狗音乐或网易云音乐播放歌曲，歌词会浮现在会话里。';
-  }
+  if (state.mode !== 'ambient') return;
+  const ready = state.media?.clockSource !== 'waiting' && state.lyric.status === 'ready' && state.lyric.lines?.length;
+  const hidden = !ready || !state.settings.enabled || (state.settings.hideWhenPaused && !state.media?.playing);
+  if (el.ambientView.hidden === hidden) return;
+  el.ambientView.hidden = hidden;
+  if (hidden) stopLoop();
+  else layoutAmbient(true);
 }
 
-let playerHeight = 0;
-
-/** The settings card is a fixed frame: it is sized once for this window and only ever shrinks. */
-function syncTuneHeight() {
-  if (state.mode !== 'tune') return;
-  const available = Math.max(300, window.innerHeight - 16);
-  const next = playerHeight
-    ? Math.min(playerHeight, Math.min(520, available))
-    : Math.min(520, available);
-  if (next === playerHeight) return;
-  playerHeight = next;
-  document.documentElement.style.setProperty('--player-h', `${next}px`);
-}
-
-function applyStage() {  if (el.ambientStage) el.ambientStage.style.transform = `translate3d(${layout.x.toFixed(2)}px, ${layout.y.toFixed(2)}px, 0)`;
+function applyStage() {
+  el.ambientStage.style.transform = `translate3d(${layout.x.toFixed(2)}px, ${layout.y.toFixed(2)}px, 0)`;
 }
 
 function layoutAmbient(instant = false) {
@@ -398,8 +324,8 @@ function layoutAmbient(instant = false) {
   // The capsule is a fixed-width frame: only the window size may change it, never the lyric
   // text, so the card cannot slide sideways when lines swap.
   if (style === 'capsule') {
-    const room = autoSide || dock === 'right' ? side - 16 : width - 40;
-    const target = Math.round(Math.max(240, Math.min(420, room)));
+    const room = autoSide ? side - 20 : width - 40;
+    const target = Math.round(Math.min(width - 24, Math.max(240, Math.min(420, room))));
     if (el.ambientCard.__w !== target) {
       el.ambientCard.__w = target;
       el.ambientCard.style.setProperty('--capsule-w', `${target}px`);
@@ -420,7 +346,7 @@ function layoutAmbient(instant = false) {
     mode: autoSide ? 'right' : dock,
     reserveTop: 72,
     reserveBottom: 140,
-    margin: 20,
+    margin: width < 280 ? 12 : 20,
   });
   if (!instant && layout.ready
     && Math.abs(layout.targetX - pos.x) < 0.5
@@ -428,6 +354,8 @@ function layoutAmbient(instant = false) {
   layout.targetX = pos.x;
   layout.targetY = pos.y;
   if (!layout.ready || instant || state.settings.motion === 'off') {
+    cancelAnimationFrame(layoutRaf);
+    layoutRaf = 0;
     layout.ready = true;
     layout.x = pos.x;
     layout.y = pos.y;
@@ -441,8 +369,8 @@ function layoutAmbient(instant = false) {
   const tick = now => {
     const dt = Math.min(0.05, Math.max(0.004, (now - last) / 1000));
     last = now;
-    const sx = springStep(layout.x, layout.vx, layout.targetX, dt, { stiffness: 190, damping: 14 });
-    const sy = springStep(layout.y, layout.vy, layout.targetY, dt, { stiffness: 190, damping: 14 });
+    const sx = springStep(layout.x, layout.vx, layout.targetX, dt, { stiffness: 190, damping: state.settings.motion === 'full' ? 14 : 27 });
+    const sy = springStep(layout.y, layout.vy, layout.targetY, dt, { stiffness: 190, damping: state.settings.motion === 'full' ? 14 : 27 });
     layout.x = sx.value;
     layout.vx = sx.velocity;
     layout.y = sy.value;
@@ -467,196 +395,168 @@ function layoutAmbient(instant = false) {
 }
 
 function renderStatus() {
-  const sidecar = state.sidecar?.state;
-  el.sidecarText.textContent = sidecar === 'running'
-    ? '已连接'
-    : sidecar === 'unsupported'
-      ? '平台不支持'
-      : sidecar === 'error'
-        ? '启动失败'
-        : sidecar === 'unavailable'
-          ? '宿主未开放'
-          : '检测中';
+  if (state.mode !== 'tune') return;
+  const status = { running: '已连接', restarting: '重新连接中', unsupported: '平台不支持', error: '启动失败', unavailable: '宿主未开放', stopped: '已断开' };
+  el.sidecarText.textContent = status[state.sidecar?.state] || '检测中';
   el.cacheText.textContent = `${state.cache?.entries ?? 0} 首`;
-  if (state.lyric?.status === 'loading') el.searchHint.textContent = '取词中…';
+  const lyric = state.lyric;
+  el.refreshBtn.disabled = !state.media || lyric.status === 'loading';
+  el.clearOverride.hidden = !lyric.manual;
+  el.activeSource.textContent = lyric.providerLabel ? '当前 · ' + lyric.providerLabel : '';
+  el.searchHint.textContent = lyric.status === 'loading' ? '正在查找歌词…'
+    : lyric.status === 'error' || lyric.status === 'notfound' ? '未找到歌词，请检查歌名和歌手。'
+      : lyric.manual ? '手动配词中，切歌后恢复自动识别。' : '匹配有误时，可为当前歌曲手动配词。';
 }
 
-function currentLineData() {
-  const lines = state.lyric?.lines || [];
-  if (!lines.length) return { index: -1, line: null, next: null };
-  const index = lineIndexAt(lines, currentTime() + currentOffset());
-  return {
-    index,
-    line: index >= 0 ? lines[index] : null,
-    next: index >= 0 ? lines[index + 1] : lines[0],
-  };
+function lineText() {
+  switch (state.lyric.status) {
+    case 'ready': return state.media?.clockSource === 'waiting' ? '等待播放器进度' : '前奏';
+    case 'loading': return '正在查找歌词…';
+    case 'error': return '暂时无法获取歌词';
+    case 'notfound': return '没有匹配到歌词';
+    default: return '播放音乐后，歌词会出现在这里';
+  }
 }
 
-function renderCurrent(force = false) {
-  const { index, line, next } = currentLineData();
-  if (!force && index === lastIndex) return;
-  const changed = index !== lastIndex;
+function renderCurrent(index, line, next) {
+  const ambient = state.mode === 'ambient';
+  const cur = ambient ? el.ambientCur : el.tuneCur;
+  const tr = ambient ? el.ambientTr : el.tuneTr;
+  const following = ambient ? el.ambientNext : el.tuneNext;
+  const text = line?.text || lineText();
+  const ink = document.createElement('span');
+  ink.textContent = text;
+  cur.replaceChildren(ink);
+  cur.title = text;
+  const fallback = ambient && state.settings.style === 'capsule'
+    ? [state.media?.title, state.media?.artist].filter(Boolean).join(' · ') : '';
+  tr.textContent = state.settings.translation && line?.tr ? line.tr : fallback;
+  following.textContent = next ? '下一句 · ' + next.text : '';
+  if (!ambient && !line && !next) {
+    tr.textContent = ['notfound', 'error'].includes(state.lyric.status) ? '在「词源」中输入歌名和歌手重试' : '';
+  }
+  if (!line && next && ambient) tr.textContent = '即将 · ' + next.text;
+  if (index !== lastIndex && line) ink.classList.add('swap');
   lastIndex = index;
-
-  const text = line?.text || (state.lyric.status === 'ready' ? '♪ 前奏' : '歌词会出现在这里');
-  const fallbackSub = [state.media?.title, state.media?.artist].filter(Boolean).join(' · ');
-  let tr = state.settings.translation && line?.tr
-    ? line.tr
-    : (state.settings.style === 'capsule' ? fallbackSub : '');
-  if (!line && state.lyric.status === 'ready' && state.lyric.lines?.[0]?.text) {
-    tr = `即将 · ${state.lyric.lines[0].text}`;
-  }
-  const nextText = next?.text ? `下一句 · ${next.text}` : '';
-  for (const node of [el.ambientCur, el.tuneCur]) {
-    if (!node) continue;
-    node.textContent = text;
-    node.dataset.text = text;
-    node.style.setProperty('--p', '0%');
-  }
-  el.ambientTr.textContent = tr;
-  el.tuneTr.textContent = tr;
-  el.ambientNext.textContent = nextText;
-  el.tuneNext.textContent = nextText;
-
-  if (changed && line) {
-    for (const node of [el.ambientCur, el.tuneCur]) {
-      node.classList.remove('swap');
-      void node.offsetWidth;
-      node.classList.add('swap');
-    }
-  }
+  measureLine();
 }
 
-const calibRange = { from: -1, to: -1, index: -2 };
+// Keep a fixed frame. A long line can borrow the translation row before clipping.
+function measureLine() {
+  const cur = state.mode === 'ambient' ? el.ambientCur : el.tuneCur;
+  if (!cur.firstElementChild || !cur.clientWidth) return;
+  cur.classList.remove('wrap');
+  if (cur.scrollWidth > cur.clientWidth + 1) cur.classList.add('wrap');
+}
 
-function renderCalib(force = false) {
-  if (!el.calibLines) return;
-  const lines = state.lyric?.lines || [];
-  const ready = state.lyric?.status === 'ready' && lines.length > 0;
-  if (el.calibOffset) el.calibOffset.textContent = `${Number(state.lyric?.trackOffset) || 0} ms`;
-  if (!ready) {
-    calibRange.from = -1;
-    el.calibLines.replaceChildren();
-    if (el.calibHint) el.calibHint.textContent = '播放歌曲后可以按句校准。';
+let calibRevision;
+let calibActive;
+function renderCalib(index, follow = false) {
+  if (state.mode !== 'tune' || playerTab !== 'sync') return;
+  const { lines, trackOffset, revision } = state.lyric;
+  const list = el.calibLines;
+  el.calibOffset.textContent = trackOffset ? '本曲' + offsetLabel(trackOffset) : '';
+  el.calibReset.disabled = !trackOffset;
+  if (!lines?.length) {
+    list.replaceChildren();
+    el.calibHint.textContent = '歌词加载后自动跟随播放进度。';
     return;
   }
-  const index = lineIndexAt(lines, currentTime() + currentOffset());
-  // Keep the list anchored while the song is running: only rebuild when the window
-  // would clip the current line, otherwise just move the highlight so clicks stay stable.
-  if (!force && calibRange.from >= 0 && index >= calibRange.from + 1 && index <= calibRange.to - 1) {
-    if (calibRange.index !== index) {
-      calibRange.index = index;
-      for (const node of el.calibLines.children) {
-        const active = Number(node.dataset.lineIndex) === index;
-        if (active) node.setAttribute('aria-current', 'true');
-        else node.removeAttribute('aria-current');
-      }
-    }
-    paintCalibHint(index);
-    return;
+  if (calibRevision !== revision || list.childElementCount !== lines.length) {
+    calibRevision = revision;
+    const items = lines.map((line, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'calib-line';
+      button.dataset.lineIndex = String(i);
+      const stamp = document.createElement('span');
+      stamp.className = 'calib-t';
+      stamp.textContent = formatTime(line.t);
+      const text = document.createElement('span');
+      text.className = 'calib-text';
+      text.textContent = line.text;
+      button.title = line.text;
+      button.append(stamp, text);
+      button.tabIndex = -1;
+      return button;
+    });
+    list.replaceChildren(...items);
+    follow = true;
   }
-  const from = Math.max(0, index - 3);
-  const to = Math.min(lines.length - 1, index + 3);
-  calibRange.from = from;
-  calibRange.to = to;
-  calibRange.index = index;
-  el.calibLines.replaceChildren();
-  for (let i = from; i <= to; i += 1) {
-    const line = lines[i];
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'calib-line';
-    button.dataset.lineIndex = String(i);
-    if (i === index) button.setAttribute('aria-current', 'true');
-    const stamp = document.createElement('span');
-    stamp.className = 'calib-t';
-    stamp.textContent = formatTime(line.t);
-    const text = document.createElement('span');
-    text.className = 'calib-text';
-    text.textContent = line.text;
-    button.append(stamp, text);
-    button.addEventListener('click', () => void calibrate(i));
-    el.calibLines.appendChild(button);
-  }
-  paintCalibHint(index);
-}
-
-function paintCalibHint(index) {
-  if (!el.calibHint) return;
-  el.calibHint.textContent = index < 0
-    ? '还没到第一句，播到有歌词的位置再点。'
-    : state.lyric.clockFallback
-      ? '酷狗没有提供播放进度，插件用本地时钟兜底；点你此刻听到的那句就能对齐，本曲会记住。'
-      : '点你此刻听到的那一句，本曲会记住这个校准。';
-}
-
-async function calibrate(lineIndex) {
-  if (el.calibHint) el.calibHint.textContent = '校准中…';
-  const lyric = await send('lyric:calibrate', { lineIndex });
-  if (lyric?.lines) {
-    state.lyric = lyric;
-    lastIndex = -2;
-    renderAll();
-    if (el.calibHint) el.calibHint.textContent = `已对齐，本曲偏移 ${state.lyric.trackOffset || 0} ms`;
-  } else if (el.calibHint) {
-    el.calibHint.textContent = lyric?.error || '校准失败';
-  }
-}
-
-function fillPercent(line, time) {
-  if (!line) return 0;
-  if (!line.words?.length) return lineProgress(line, time) * 100;
-  const chars = [...line.text];
-  const total = Math.max(1, chars.length);
-  let filled = 0;
-  for (const word of line.words) {
-    const length = [...word.text].length;
-    if (time >= word.t + word.d) {
-      filled += length;
-    } else if (time > word.t) {
-      filled += length * Math.min(1, (time - word.t) / Math.max(1, word.d));
-      break;
-    } else {
-      break;
+  const active = list.children[Math.max(index, 0)];
+  if (calibActive !== active || follow || (index >= 0) !== active.hasAttribute('aria-current')) {
+    calibActive?.removeAttribute('aria-current');
+    if (calibActive) calibActive.tabIndex = -1;
+    calibActive = active;
+    active.tabIndex = 0;
+    if (index >= 0) active.setAttribute('aria-current', 'true');
+    if (follow || !list.matches(':hover, :focus-within')) {
+      list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
     }
   }
-  return Math.min(100, (filled / total) * 100);
+  const source = state.media?.clockSource;
+  const hint = source === 'waiting' ? '收到进度后自动跟随，切歌时自动开始。'
+    : source === 'manual' ? '收到播放器进度后恢复自动跟随。'
+    : source && source !== 'smtc' ? `${clockLabels[source]} · 点选歌词可微调本曲`
+    : '跟随系统进度 · 点选歌词可微调本曲';
+  if (el.calibHint.textContent !== hint) el.calibHint.textContent = hint;
 }
 
-function paint() {
-  const { line, index } = currentLineData();
-  const time = currentTime() + currentOffset();
+async function calibrate(payload) {
+  const revision = state.lyric.revision;
+  await flushSettings();
+  const lyric = await send('lyric:calibrate', { ...payload, revision });
+  if (!lyric) return;
+  if (!lyric.ok || !lyric.lines) return notify(lyric.error || '校准失败');
+  if (revision !== state.lyric.revision) return;
+  acceptLyric(lyric);
+  notify(lyric.temporary ? '本次播放已临时定位' : payload.reset ? '已清除本曲校准' : '已对齐 · 本曲' + offsetLabel(lyric.trackOffset));
+}
 
-  if (index !== lastIndex) renderCurrent();
-  if (playerTab === 'sync' && index !== lastCalibIndex) {
-    lastCalibIndex = index;
-    renderCalib();
-  }
-
-  const percent = state.settings.karaoke && state.settings.motion !== 'off' ? fillPercent(line, time) : 100;
-  if (el.ambientCur) el.ambientCur.style.setProperty('--p', `${percent.toFixed(2)}%`);
-  if (el.tuneCur) el.tuneCur.style.setProperty('--p', `${percent.toFixed(2)}%`);
-
-  const total = duration();
+function paint(force = false) {
   const now = currentTime();
-  const ratio = total > 0 ? Math.max(0, Math.min(1, now / total)) : 0;
-  el.ambientBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
-  el.tuneBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
-
-  if (performance.now() - lastPaint > 240) {
-    lastPaint = performance.now();
-    el.ambientTime.textContent = `${formatTime(now)} / ${formatTime(total)}`;
+  const time = now + currentOffset();
+  const waiting = state.media?.clockSource === 'waiting';
+  const lines = waiting ? [] : state.lyric.lines || [];
+  const index = lineIndexAt(lines, time);
+  const line = lines[index];
+  const ambient = state.mode === 'ambient';
+  if (force || index !== lastIndex) {
+    renderCurrent(index, line, lines[index + 1]);
+    renderCalib(index);
+  }
+  const sweep = state.settings.karaoke && state.settings.motion !== 'off' && line?.words?.length;
+  const cur = ambient ? el.ambientCur : el.tuneCur;
+  if (force || sweep || cur.style.getPropertyValue('--p') !== '100%') {
+    cur.style.setProperty('--p', sweep ? fillPercent(line, time).toFixed(2) + '%' : '100%');
+  }
+  if (!force && state.media?.playing && performance.now() - lastPaint < 220) return;
+  lastPaint = performance.now();
+  const total = state.media?.endMs || 0;
+  const ratio = total && !waiting ? Math.min(1, now / total) : 0;
+  const bar = ambient ? el.ambientBar : el.tuneBar;
+  bar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  const end = total ? formatTime(total) : '–:––';
+  if (ambient) el.ambientTime.textContent = `${formatTime(now)} / ${end}`;
+  else {
+    el.elapsed.textContent = waiting ? '–:––' : formatTime(now);
+    el.total.textContent = !total && state.media?.clockFallback ? clockLabels[state.media.clockSource] || '等待进度' : end;
   }
 }
 
 function demoCover() {
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">' +
-    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="#f6d7c8"/><stop offset=".5" stop-color="#e7c6d8"/>' +
-    '<stop offset="1" stop-color="#bcd4ea"/></linearGradient></defs>' +
-    '<rect width="300" height="300" fill="url(#g)"/>' +
-    '<circle cx="210" cy="92" r="46" fill="#fff" opacity=".42"/>' +
-    '<path d="M0 214c52-26 104-26 156 0s92 26 144 0v86H0z" fill="#fff" opacity=".28"/></svg>';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300">
+    <defs><linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#152947"/><stop offset=".46" stop-color="#497f92"/>
+      <stop offset=".7" stop-color="#f4bf99"/><stop offset="1" stop-color="#387d7d"/>
+    </linearGradient></defs>
+    <rect width="300" height="300" fill="url(#sky)"/>
+    <circle cx="189" cy="117" r="43" fill="#ffeed2"/>
+    <path d="M0 106L118 170L166 158L272 202L300 196V300H0" fill="#275369"/>
+    <path d="M0 209L73 174L152 204L256 134L300 114V300H0" fill="#153c45"/>
+    <path d="M0 250L95 215L154 226L244 207L300 188V300H0" fill="#102934"/>
+    <path d="M68 42l4 14 14 4-14 4-4 14-4-14-14-4 14-4Z" fill="white"/>
+  </svg>`;
   return `data:image/svg+xml;base64,${btoa(svg)}`;
 }
 
@@ -703,19 +603,25 @@ function formatTime(ms) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function loop() {
-  paint();
-  if (DEMO && state.media?.playing && currentTime() > duration() + 1200) {
-    state.media.posMs = 0;
-    resetClock(state.media, false);
-    lastIndex = -2;
+function loop(now) {
+  rafId = 0;
+  if (!visible || !state.media?.playing) return;
+  if (DEMO && currentTime() >= state.media.endMs) {
+    setMedia({ ...state.media, posMs: 0, at: Date.now() });
   }
-  if (!state.media?.playing) { rafId = 0; return; }
-  rafId = requestAnimationFrame(loop);
+  const timed = state.settings.karaoke && state.settings.motion !== 'off' && state.lyric.lines?.[lastIndex]?.words?.length;
+  if (now - lastFrame >= (timed ? 30 : 80)) {
+    lastFrame = now;
+    paint();
+  }
+  startLoop();
 }
 
+let lastFrame = 0;
 function startLoop() {
-  if (!rafId) rafId = requestAnimationFrame(loop);
+  if (visible && !rafId && state.media?.playing && (state.mode === 'tune' || !el.ambientView.hidden)) {
+    rafId = requestAnimationFrame(loop);
+  }
 }
 
 function stopLoop() {
@@ -725,215 +631,239 @@ function stopLoop() {
 
 /* ---------- settings ---------- */
 
-function applySettings(settings) {
-  state.settings = { ...DEFAULT_SETTINGS, ...settings };
-  document.documentElement.style.setProperty('--ambient-alpha', String(state.settings.ambientOpacity));
-  document.documentElement.style.setProperty('--lyric-size', `${state.settings.fontSize}px`);
-  el.body.dataset.motion = state.settings.motion || 'full';
-  if (el.ambientCard) el.ambientCard.dataset.style = state.settings.style || 'capsule';
-
-  for (const input of document.querySelectorAll('[data-setting]')) {
-    const key = input.dataset.setting;
-    if (!(key in state.settings)) continue;
-    const value = state.settings[key];
-    if (input.type === 'checkbox') input.checked = Boolean(value);
-    else input.value = value;
-    if (input.type === 'range') paintRange(input);
+let pending = {};
+let saving = null;
+let saveTimer;
+function applySettings(settings, persisted) {
+  state.settings = { ...DEFAULT_SETTINGS, ...settings, ...saving?.patch, ...pending };
+  const s = state.settings;
+  const root = document.documentElement;
+  root.style.setProperty('--ambient-alpha', String(s.ambientOpacity));
+  root.style.setProperty('--lyric-size', s.fontSize + 'px');
+  el.body.dataset.motion = s.motion;
+  el.body.classList.toggle('no-progress', !s.showProgress);
+  el.ambientCard.dataset.style = s.style;
+  if (state.mode === 'tune') {
+    if (persisted !== undefined) document.getElementById('storageHint').textContent = persisted
+      ? '清空歌词缓存会保留设置和每首歌的校准。'
+      : '本地存储不可写，设置仅在本次会话生效。';
+    el.visibilityBtn.setAttribute('aria-pressed', String(s.enabled));
+    el.visibilityBtn.title = s.enabled ? '隐藏会话歌词' : '显示会话歌词';
+    for (const input of document.querySelectorAll('input[data-setting]')) {
+      const key = input.dataset.setting;
+      const value = s[key];
+      if (input.type === 'checkbox') {
+        input.checked = value;
+        continue;
+      }
+      input.value = value;
+      const percent = (input.valueAsNumber - input.min) / (input.max - input.min);
+      input.style.setProperty('--fill', 100 * percent + '%');
+      const label = key === 'offsetMs' ? offsetLabel(value)
+        : key === 'ambientOpacity' ? Math.round(value * 100) + '%' : String(value);
+      document.querySelector(`[data-output="${key}"]`).textContent = label;
+      input.setAttribute('aria-valuetext', label);
+    }
+    for (const control of document.querySelectorAll('.segmented button')) {
+      const [key, value] = Object.entries(control.dataset)[0];
+      control.setAttribute('aria-pressed', String(value === s[key === 'match' ? 'matchMode' : key]));
+    }
+    renderProviderChips();
   }
-  for (const output of document.querySelectorAll('[data-output]')) {
-    const key = output.dataset.output;
-    if (!(key in state.settings)) continue;
-    const value = state.settings[key];
-    output.textContent = key === 'offsetMs' ? `${value} ms`
-      : key === 'ambientOpacity' ? `${Math.round(Number(value) * 100)}%`
-        : String(value);
-  }
-  for (const button of document.querySelectorAll('[data-motion]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.motion === state.settings.motion));
-  }
-  for (const button of document.querySelectorAll('[data-match]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.match === state.settings.matchMode));
-  }
-  for (const button of document.querySelectorAll('[data-dock]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.dock === state.settings.dock));
-  }
-  for (const button of document.querySelectorAll('[data-style]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.style === state.settings.style));
-  }
-  if (state.mode === 'ambient') requestAnimationFrame(() => layoutAmbient(true));
-
-  const flags = `${state.settings.translation ? 1 : 0}${state.settings.karaoke ? 1 : 0}${state.settings.covers ? 1 : 0}${state.settings.style}`;
-  if (flags !== renderFlags) {
-    renderFlags = flags;
-    renderCurrent(true);
-    renderHeader();
-  }
-  renderProviderChips();
+  renderAll();
+  if (state.mode === 'ambient') layoutAmbient(true);
 }
 
-function paintRange(input) {
-  const min = Number(input.min) || 0;
-  const max = Number(input.max) || 100;
-  const value = Number(input.value);
-  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
-  input.style.setProperty('--fill', `${pct}%`);
+async function flushSettings() {
+  clearTimeout(saveTimer);
+  if (saving) return saving.done;
+  if (!Object.keys(pending).length) return;
+  const patch = pending;
+  pending = {};
+  const done = send('settings:set', { settings: patch }).then(result => {
+    saving = null;
+    if (!result?.settings) {
+      notify('设置未能保存，请重试');
+      void refreshSnapshot();
+    } else if (result.persisted === false) notify('无法写入本地存储，设置仅在本次会话生效');
+    return flushSettings();
+  });
+  saving = { patch, done };
+  return done;
 }
 
-function moveTabInk() {
-  if (!el.tabInk) return;
-  const active = document.querySelector('.tabs button.active');
-  if (!active) return;
-  el.tabInk.style.width = `${active.offsetWidth}px`;
-  el.tabInk.style.transform = `translateX(${active.offsetLeft}px)`;
-}
-
-let saveTimer = 0;
-function patchSettings(patch) {
-  Object.assign(state.settings, patch);
+function patchSettings(patch, dragging = false) {
+  Object.assign(pending, patch);
   applySettings(state.settings);
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => void send('settings:set', { settings: patch }), 120);
-  if (!state.media?.playing) paint();
+  if (dragging) saveTimer = setTimeout(flushSettings, 100);
+  else void flushSettings();
 }
 
 function renderProviderChips() {
-  const enabled = new Set(state.settings.providers || []);
-  el.providerChips.replaceChildren();
   for (const provider of state.providers) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'chip';
-    button.textContent = provider.label;
-    button.style.setProperty('--chip-color', PROVIDER_COLORS[provider.id] || 'var(--accent)');
-    button.setAttribute('aria-pressed', String(enabled.has(provider.id)));
-    button.addEventListener('click', () => {
-      const next = new Set(state.settings.providers || []);
-      if (next.has(provider.id)) next.delete(provider.id);
-      else next.add(provider.id);
-      if (!next.size) return;
-      patchSettings({ providers: [...next] });
-    });
-    el.providerChips.appendChild(button);
+    let button = document.getElementById('source-' + provider.id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.id = 'source-' + provider.id;
+      button.className = 'chip';
+      button.textContent = provider.label;
+      button.addEventListener('click', () => {
+        const next = new Set(state.settings.providers);
+        if (next.has(provider.id)) next.delete(provider.id);
+        else next.add(provider.id);
+        if (!next.size) return notify('请至少保留一个词源');
+        patchSettings({ providers: [...next] });
+      });
+      el.providerChips.appendChild(button);
+    }
+    button.setAttribute('aria-pressed', String(state.settings.providers.includes(provider.id)));
   }
 }
 
-/* ---------- events ---------- */
-
-document.addEventListener('input', event => {
-  const input = event.target.closest('[data-setting]');
-  if (!input) return;
-  const key = input.dataset.setting;
-  const value = input.type === 'checkbox' ? input.checked
-    : input.type === 'range' ? Number(input.value)
-      : input.value;
-  if (input.type === 'range') paintRange(input);
-  const output = document.querySelector(`[data-output="${key}"]`);
-  if (output) {
-    output.textContent = key === 'offsetMs' ? `${value} ms`
-      : key === 'ambientOpacity' ? `${Math.round(value * 100)}%`
-        : String(value);
+const tabs = [...document.querySelectorAll('.tabs button')];
+function selectTab(button) {
+  playerTab = button.dataset.tab;
+  el.player.dataset.tab = playerTab;
+  for (const tab of tabs) {
+    tab.tabIndex = tab === button ? 0 : -1;
+    tab.setAttribute('aria-selected', String(tab === button));
+    tab.classList.toggle('active', tab === button);
+    document.getElementById(tab.getAttribute('aria-controls')).classList.toggle('active', tab === button);
   }
-  patchSettings({ [key]: value });
-});
+  el.player.style.setProperty('--tab', tabs.indexOf(button));
+  el.player.querySelector('.panels').scrollTop = 0;
+  cancelClear();
+  if (playerTab === 'sync') renderCalib(lastIndex, true);
+}
 
-for (const button of document.querySelectorAll('[data-tab]')) {
-  button.addEventListener('click', () => {
-    playerTab = button.dataset.tab;
-    el.player.dataset.tab = playerTab;
-    for (const item of document.querySelectorAll('[data-tab]')) item.classList.toggle('active', item === button);
-    for (const panel of document.querySelectorAll('[data-panel]')) panel.classList.toggle('active', panel.dataset.panel === playerTab);
-    const scroller = el.player?.querySelector('.panels');
-    if (scroller) scroller.scrollTop = 0;
-    if (playerTab === 'sync') renderCalib(true);
-    requestAnimationFrame(moveTabInk);
+for (const [i, button] of tabs.entries()) {
+  button.addEventListener('click', () => selectTab(button));
+  button.addEventListener('keydown', event => {
+    const j = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (j === undefined) return;
+    event.preventDefault();
+    const next = tabs[(j + tabs.length) % tabs.length];
+    next.focus();
+    selectTab(next);
   });
 }
 
-for (const button of document.querySelectorAll('[data-motion]')) {
-  button.addEventListener('click', () => patchSettings({ motion: button.dataset.motion }));
-}
-for (const button of document.querySelectorAll('[data-match]')) {
-  button.addEventListener('click', () => patchSettings({ matchMode: button.dataset.match }));
-}
-for (const button of document.querySelectorAll('[data-offset]')) {
-  button.addEventListener('click', () => patchSettings({ offsetMs: Number(button.dataset.offset) }));
-}
-el.calibReset?.addEventListener('click', async () => {
-  if (el.calibHint) el.calibHint.textContent = '清除中…';
-  const lyric = await send('lyric:calibrate', { reset: true });
-  if (lyric?.lines) {
-    state.lyric = lyric;
-    lastIndex = -2;
-    renderAll();
-    if (el.calibHint) el.calibHint.textContent = '已清除本曲校准。';
-  }
-});
-for (const button of document.querySelectorAll('[data-dock]')) {
-  button.addEventListener('click', () => patchSettings({ dock: button.dataset.dock }));
-}
-for (const button of document.querySelectorAll('[data-style]')) {
-  button.addEventListener('click', () => patchSettings({ style: button.dataset.style }));
-}
-
-el.refreshBtn?.addEventListener('click', async () => {
-  el.searchHint.textContent = '刷新中…';
-  const lyric = await send('lyric:refresh');
-  if (lyric) {
-    state.lyric = lyric;
-    lastIndex = -2;
-    renderAll();
-    el.searchHint.textContent = lyric.status === 'ready' ? '已刷新' : '刷新失败';
-  }
+document.addEventListener('input', event => {
+  const input = event.target.closest('input[data-setting]');
+  if (!input) return;
+  const dragging = input.type === 'range';
+  patchSettings({ [input.dataset.setting]: dragging ? input.valueAsNumber : input.checked }, dragging);
 });
 
-el.searchBtn?.addEventListener('click', async () => {
+document.addEventListener('change', () => void flushSettings());
+window.addEventListener('pagehide', () => void flushSettings());
+for (const button of document.querySelectorAll('.segmented button')) {
+  const [key, value] = Object.entries(button.dataset)[0];
+  button.addEventListener('click', () => patchSettings({ [key === 'match' ? 'matchMode' : key]: value }));
+}
+for (const button of document.querySelectorAll('button[data-offset]')) {
+  button.addEventListener('click', () => {
+    const delta = Number(button.dataset.offset);
+    patchSettings({ offsetMs: delta ? Math.max(-60000, Math.min(60000, state.settings.offsetMs + delta)) : 0 });
+  });
+}
+
+el.visibilityBtn.addEventListener('click', () => {
+  patchSettings({ enabled: !state.settings.enabled });
+  notify(state.settings.enabled ? '已显示会话歌词' : '已隐藏会话歌词，保留输入区提示');
+});
+el.calibReset.addEventListener('click', () => void calibrate({ reset: true }));
+el.calibLines.addEventListener('click', event => {
+  const button = event.target.closest('button[data-line-index]');
+  if (button) void calibrate({ lineIndex: Number(button.dataset.lineIndex) });
+});
+el.calibLines.addEventListener('keydown', event => {
+  const button = event.target;
+  const next = { ArrowUp: button.previousElementSibling, ArrowDown: button.nextElementSibling,
+    Home: el.calibLines.firstElementChild, End: el.calibLines.lastElementChild }[event.key];
+  if (next) { event.preventDefault(); next.focus(); }
+});
+
+async function loadLyrics(action, query) {
+  el.searchBtn.disabled = el.refreshBtn.disabled = el.clearOverride.disabled = true;
+  el.searchHint.textContent = '正在查找歌词…';
+  await flushSettings();
+  const lyric = await send(action, query);
+  el.searchBtn.disabled = el.clearOverride.disabled = false;
+  if (lyric?.status) acceptLyric(lyric);
+  else renderStatus();
+  if (lyric?.ok === false) return notify(lyric.error || '未能完成检索');
+  if (lyric?.status === 'ready' && lyric.revision === state.lyric.revision) {
+    notify(DEMO ? '演示模式 · 使用示例歌词' : '已加载 ' + lyric.lines.length + ' 行歌词');
+  }
+}
+
+el.refreshBtn.addEventListener('click', () => void loadLyrics('lyric:refresh'));
+document.getElementById('searchForm').addEventListener('submit', event => {
+  event.preventDefault();
   const title = el.searchTitle.value.trim();
   if (!title) {
-    el.searchHint.textContent = '先填歌名。';
+    el.searchHint.textContent = '请先填写歌名。';
+    el.searchTitle.focus();
     return;
   }
-  el.searchHint.textContent = '检索中…';
-  const lyric = await send('lyric:search', { title, artist: el.searchArtist.value.trim() });
-  if (lyric) {
-    state.lyric = lyric;
-    lastIndex = -2;
-    renderAll();
-    el.searchHint.textContent = lyric.status === 'ready'
-      ? `已加载 ${lyric.lines?.length || 0} 行`
-      : `未加载：${lyric.error || '无匹配'}`;
+  void loadLyrics('lyric:search', { title, artist: el.searchArtist.value.trim() });
+});
+
+el.clearOverride.addEventListener('click', async () => {
+  const result = await send('override:clear');
+  if (DEMO) acceptLyric(result);
+  else if (result?.ok) await refreshSnapshot();
+});
+
+let clearTimer = 0;
+function cancelClear() {
+  clearTimeout(clearTimer);
+  clearTimer = 0;
+  el.clearCacheBtn.textContent = '清空缓存';
+}
+el.clearCacheBtn.addEventListener('click', async () => {
+  if (!clearTimer) {
+    el.clearCacheBtn.textContent = '确认清空歌词？';
+    clearTimer = setTimeout(cancelClear, 4000);
+    return;
   }
-});
-
-el.clearOverride?.addEventListener('click', async () => {
-  await send('override:clear');
-  el.searchHint.textContent = '已恢复自动识别。';
-});
-
-el.clearCacheBtn?.addEventListener('click', async () => {
-  await send('cache:clear');
-  state.cache = { entries: 0 };
+  cancelClear();
+  el.clearCacheBtn.disabled = true;
+  const result = await send('cache:clear');
+  el.clearCacheBtn.disabled = false;
+  if (!result?.ok || result.cache?.entries !== 0) return notify(result?.error || '未能清空缓存');
+  state.cache = result.cache;
   renderStatus();
+  notify('已清空歌词缓存，保留单曲校准');
 });
 
-el.diagnoseBtn?.addEventListener('click', async () => {
+el.diagnoseBtn.addEventListener('click', async () => {
+  el.diagnoseBtn.disabled = true;
+  await flushSettings();
+  const revision = state.lyric.revision;
   el.diag.replaceChildren();
-  el.diag.appendChild(diagRow('', '正在并发测试三源…'));
+  el.diag.appendChild(diagRow('', '正在测试已启用的词源…'));
 
   const result = await send('diagnose', {
     title: el.searchTitle.value.trim() || undefined,
     artist: el.searchArtist.value.trim() || undefined,
   });
   el.diag.replaceChildren();
-  if (!result?.ok) {
-    el.diag.appendChild(diagRow('fail', result?.error || '测试失败'));
-    return;
-  }
-  for (const attempt of result.attempts || []) {
+  el.diagnoseBtn.disabled = false;
+  if (revision !== state.lyric.revision) return notify('曲目或歌词已变化，请重新测试');
+  for (const attempt of result?.attempts || []) {
     el.diag.appendChild(diagRow(
       attempt.ok ? 'ok' : 'fail',
       PROVIDER_LABELS[attempt.provider] || attempt.provider,
       attempt.ok ? `${attempt.ms} ms` : '失败',
     ));
+  }
+  if (!result?.ok) {
+    el.diag.appendChild(diagRow('fail', result?.error || '测试失败'));
+    return;
   }
   el.diag.appendChild(diagRow(
     'ok',
@@ -943,13 +873,12 @@ el.diagnoseBtn?.addEventListener('click', async () => {
 
 window.addEventListener('resize', () => {
   layoutAmbient();
-  syncTuneHeight();
-  moveTabInk();
+  measureLine();
+  if (playerTab === 'sync') renderCalib(lastIndex, true);
 });
 
 boot().catch(error => {
-  el.ambientView.classList.add('is-idle');
-  el.ambientIdle.querySelector('.idle-title').textContent = '视图初始化失败';
-  el.ambientIdle.querySelector('.idle-copy').textContent = String(error?.message || error);
+  el.body.dataset.mode = 'tune';
+  notify('无法加载歌词，请重新打开设置。');
   console.error(error);
 });

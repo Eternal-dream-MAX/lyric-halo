@@ -1,145 +1,182 @@
 import { createTpiViewClient } from '../tpi-view.mjs';
 import { lineIndexAt } from '../lib/lrc.mjs';
+import { fillPercent } from '../lib/highlight.mjs';
+import { clockLabels } from '../lib/sync.mjs';
 
-const HOST_MODE = window.parent !== window;
-const DEMO = new URLSearchParams(location.search).has('demo') || !HOST_MODE;
-let view = null;
-
-const LABELS = { netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
-const el = {
-  livePill: document.getElementById('livePill'),
-  sidecarPill: document.getElementById('sidecarPill'),
-  cover: document.getElementById('cover'),
-  title: document.getElementById('title'),
-  sub: document.getElementById('sub'),
-  sourceBadge: document.getElementById('sourceBadge'),
-  line: document.getElementById('line'),
-  tr: document.getElementById('tr'),
-  next: document.getElementById('next'),
-  bar: document.getElementById('bar'),
-  pos: document.getElementById('pos'),
-  idx: document.getElementById('idx'),
-  clockMode: document.getElementById('clockMode'),
-  sidecar: document.getElementById('sidecar'),
-  playing: document.getElementById('playing'),
-  clock: document.getElementById('clock'),
-  cache: document.getElementById('cache'),
-  matchMode: document.getElementById('matchMode'),
-  chip: document.getElementById('chip'),
-  provider: document.getElementById('provider'),
-  lines: document.getElementById('lines'),
-  timing: document.getElementById('timing'),
-  cached: document.getElementById('cached'),
-  coverState: document.getElementById('coverState'),
-  attempts: document.getElementById('attempts'),
-  log: document.getElementById('log'),
-  refreshBtn: document.getElementById('refreshBtn'),
-  diagnoseBtn: document.getElementById('diagnoseBtn'),
-  demoBtn: document.getElementById('demoBtn'),
-  cacheBtn: document.getElementById('cacheBtn'),
-  copyBtn: document.getElementById('copyBtn'),
+const standalone = window.parent === window || new URLSearchParams(location.search).has('demo');
+const view = standalone ? null : createTpiViewClient();
+const el = Object.fromEntries([...document.querySelectorAll('[id]')].map(node => [node.id, node]));
+const labels = { netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
+const sidecars = {
+  running: 'SMTC 已连接', restarting: '正在重新连接', unsupported: '仅支持 Windows',
+  unavailable: '宿主未开放', error: '连接失败', stopped: '已停止',
 };
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let state = { media: null, lyric: {}, settings: {}, cache: {}, sidecar: {} };
+let preview = standalone;
+let diagnosis = null;
+let visible = true;
+let hostReduced = false;
+let timer = 0;
+let index = -2;
+let busy = false;
+const logs = [];
 
-const state = {
-  media: null,
-  lyric: { status: 'idle', lines: [] },
-  settings: { matchMode: 'fast', translation: true, karaoke: true },
-  sidecar: { state: 'idle' },
-  cache: { entries: 0 },
-  providers: [],
-  loopId: 0,
-  lastLogPos: 0,
-  lastTrackKey: '',
-  lastLyricKey: '',
-  index: -2,
-  words: [],
-  wordIndex: -2,
-  logs: [],
-};
-
-function log(kind, message) {
-  const now = new Date();
-  const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}.${String(now.getMilliseconds()).padStart(3, '0')}`;
-  state.logs.push({ kind, time, message });
-  if (state.logs.length > 120) state.logs.shift();
+function log(message, fail = false) {
+  const time = new Date().toTimeString().slice(0, 8);
+  logs.push({ time, message });
+  if (logs.length > 120) logs.shift();
+  const list = el.log;
+  const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 8;
   const row = document.createElement('div');
-  row.className = `log-row ${kind}`.trim();
-  const t = document.createElement('time');
-  t.textContent = time;
-  const msg = document.createElement('span');
-  msg.className = 'msg';
-  msg.textContent = message;
-  row.append(t, msg);
-  el.log.appendChild(row);
-  while (el.log.childElementCount > 120) el.log.firstElementChild.remove();
-  el.log.scrollTop = el.log.scrollHeight;
+  row.className = fail ? 'log-row fail' : 'log-row';
+  const stamp = document.createElement('time');
+  stamp.textContent = time;
+  row.append(stamp, message);
+  list.append(row);
+  if (list.childElementCount > 120) list.firstElementChild.remove();
+  if (follow) list.scrollTop = list.scrollHeight;
+}
+
+function feedback(message, fail = false, node = el.feedback) {
+  node.textContent = message;
+  node.classList.toggle('fail', fail);
+  if (message) log(message, fail);
 }
 
 function fmt(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return '0:00';
   const total = Math.floor(ms / 1000);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
+function offset() {
+  return (state.settings.offsetMs ?? state.lyric.offsetMs ?? 0) + (state.lyric.trackOffset || 0);
+}
+
 function nowMs() {
-  if (!state.media) return 0;
-  return state.media.playing
-    ? (state.media.posMs || 0) + Math.max(0, Date.now() - (state.media.at || Date.now()))
-    : (state.media.posMs || 0);
+  const m = state.media;
+  if (!m) return 0;
+  const elapsed = m.playing ? Math.max(0, Date.now() - m.at) : 0;
+  const pos = (m.posMs || 0) + (elapsed || 0);
+  if (!m.endMs) return pos;
+  return preview ? pos % m.endMs : Math.min(pos, m.endMs);
 }
 
-function duration() {
-  if (state.media?.endMs > 0) return state.media.endMs;
-  const lines = state.lyric?.lines || [];
-  return lines.length ? lines[lines.length - 1].end + 800 : 0;
+function reason(error) {
+  const http = String(error).match(/HTTP \d{3}/);
+  if (http) return http[0];
+  if (/timeout|timed out|abort|超时/i.test(error)) return '请求超时';
+  if (/match|candidate|empty/i.test(error)) return '没有匹配的歌词';
+  if (/timeline|few lines/i.test(error)) return '歌词时间轴不匹配';
+  if (/代理|网络|network|fetch/i.test(error)) return '网络不可用';
+  return '请求失败';
 }
 
-function applySnapshot(snapshot) {
-  if (snapshot.settings) state.settings = { ...state.settings, ...snapshot.settings };
-  if (snapshot.media !== undefined) state.media = snapshot.media;
-  if (snapshot.lyric) state.lyric = snapshot.lyric;
-  if (snapshot.sidecar) state.sidecar = snapshot.sidecar;
-  if (snapshot.cache) state.cache = snapshot.cache;
-  if (snapshot.providers) state.providers = snapshot.providers;
-  renderAll();
-}
-
-function handlePush(message) {
-  if (!message || typeof message !== 'object') return;
-  if (message.type === 'tick') {
-    state.media = message.media;
-    if (message.settings) state.settings = { ...state.settings, ...message.settings };
-    if (message.sidecar) state.sidecar = message.sidecar;
-    renderMedia();
-    renderStatus();
-    const key = `${state.media?.title}|${state.media?.artist}`;
-    if (key !== state.lastTrackKey) {
-      state.lastTrackKey = key;
-      if (state.media) log('track', `TRACK ${state.media.title} — ${state.media.artist || '未知歌手'} [${state.media.sourceLabel || '系统媒体'}]`);
-    }
+function renderAttempts() {
+  const { lyric } = state;
+  const attempts = (diagnosis || lyric).attempts;
+  el.attemptKind.textContent = preview ? '示例数据' : diagnosis ? '本次测试' : lyric.cached ? '缓存记录' : '本次取词';
+  el.attempts.replaceChildren();
+  if (!attempts?.length) {
+    el.attempts.textContent = lyric.status === 'loading' ? '正在取词…' : '暂无响应记录';
     return;
   }
-  if (message.type === 'lyric') {
-    state.lyric = message.lyric || { status: 'idle', lines: [] };
-    state.index = -2;
-    renderAll();
-    const lyric = state.lyric;
-    if (lyric.status === 'ready') {
-      const key = `${lyric.provider}|${lyric.song?.title}|${lyric.lines?.length}`;
-      if (key !== state.lastLyricKey) {
-        state.lastLyricKey = key;
-        log('lyric', `LYRIC ${LABELS[lyric.provider] || lyric.provider} · ${lyric.lines.length} 行 · ${lyric.timings?.totalMs || '?'}ms${lyric.cached ? ' · cache' : ''}`);
-      }
-    } else if (lyric.status === 'notfound') {
-      log('fail', `LYRIC 失败：${lyric.error || '无匹配'}`);
+  for (const attempt of attempts) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = labels[attempt.provider] || attempt.provider;
+    const result = document.createElement('span');
+    result.className = attempt.ok ? 'ok' : 'fail';
+    result.textContent = attempt.ok ? '成功' : '失败';
+    const ms = document.createElement('span');
+    ms.className = 'ms';
+    ms.textContent = Number.isFinite(attempt.ms) ? `${attempt.ms} ms` : '—';
+    row.append(name, result, ms);
+    if (!attempt.ok) {
+      const detail = document.createElement('small');
+      detail.textContent = reason(attempt.error);
+      row.append(detail);
     }
-    return;
-  }
-  if (message.type === 'settings') {
-    state.settings = { ...state.settings, ...message.settings };
-    renderStatus();
+    el.attempts.append(row);
   }
 }
+
+function paint() {
+  clearTimeout(timer);
+  if (!visible || document.hidden) return;
+  const { media, lyric, settings } = state;
+  const pos = nowMs();
+  const time = pos + offset();
+  const total = media?.endMs;
+  const waiting = media?.clockSource === 'waiting';
+  const lines = media && !waiting && lyric.status === 'ready' ? lyric.lines : [];
+  const current = lineIndexAt(lines, time);
+  const line = lines[current];
+  const animated = settings.motion !== 'off' && !hostReduced && !reduced.matches;
+  const sweep = animated && settings.karaoke && line?.words?.length;
+  if (index !== current) {
+    index = current;
+    const empty = { loading: '正在查找歌词…', error: '取词失败', notfound: '未找到同步歌词', ready: waiting ? '等待播放器进度' : '前奏' };
+    el.line.textContent = media ? line?.text || empty[lyric.status] || '等待歌词' : '等待播放';
+    el.tr.textContent = settings.translation ? line?.tr || '' : '';
+    el.next.textContent = lines[index + 1]?.text ? `下一句 · ${lines[index + 1].text}` : '';
+    el.idx.textContent = line ? `第 ${index + 1} / ${lines.length} 行` : '';
+    el.chip.textContent = !media ? '—' : `♪ ${line?.text?.slice(0, 60) || media.title.slice(0, 48)}`;
+    el.line.classList.toggle('sweep', Boolean(sweep));
+  }
+  if (sweep) el.line.style.setProperty('--p', `${fillPercent(line, time).toFixed(2)}%`);
+  el.bar.style.transform = `scaleX(${total && !waiting ? (pos / total).toFixed(4) : 0})`;
+  const label = `${waiting ? '—' : fmt(pos)} / ${total ? fmt(total) : '—'}`;
+  if (el.pos.textContent !== label) el.pos.textContent = label;
+  if (media?.playing && (preview || !total || pos < total)) timer = setTimeout(paint, sweep ? 32 : 125);
+}
+
+function renderCache() {
+  const count = state.cache?.entries;
+  el.cacheLabel.textContent = preview ? '示例缓存' : '本地缓存';
+  el.cache.textContent = Number.isFinite(count) ? `${count} 首` : '—';
+  el.cacheBtn.disabled = !count;
+}
+
+function render() {
+  const { media, lyric, settings, sidecar } = state;
+  document.documentElement.dataset.motion = hostReduced ? 'off' : settings.motion || 'full';
+  el.demoLabel.textContent = standalone ? '重播示例' : preview ? '返回实时' : '模拟播放';
+  el.title.textContent = media?.title || '还没有播放歌曲';
+  el.sub.textContent = media ? [media.artist, media.album].filter(Boolean).join(' · ')
+    : sidecar.state === 'running' ? '请在 QQ 音乐、酷狗或网易云播放歌曲'
+    : sidecars[sidecar.state] || '正在连接系统媒体…';
+  el.playing.textContent = preview ? '模拟播放' : !media ? '' : media.stale ? '已断开' : media.playing ? '播放中' : '已暂停';
+  el.playing.classList.toggle('active', Boolean(media?.playing));
+  el.sourceBadge.textContent = media?.sourceLabel || '—';
+  el.sidecar.textContent = preview ? '示例数据' : media?.windowSession ? '窗口与音频会话' : sidecars[sidecar.state] || '检测中';
+  el.clock.textContent = preview ? '示例时间轴' : clockLabels[media?.clockSource] || '—';
+  el.offset.textContent = offset() ? `${offset() > 0 ? '提前' : '延后'} ${Math.abs(offset())} ms` : '0 ms';
+  el.matchMode.textContent = settings.matchMode === 'accurate' ? '准确优先' : '速度优先';
+  el.provider.textContent = (lyric.manual ? '手动检索 · ' : '') + (lyric.providerLabel || labels[lyric.provider] || '—');
+  const words = lyric.lines?.some(line => line.words?.length);
+  el.lines.textContent = lyric.lines?.length ? `${lyric.lines.length} 行 · ${words ? '逐字' : '逐行'}` : '—';
+  el.timing.textContent = lyric.cached ? '读取缓存' : Number.isFinite(lyric.timings?.totalMs) ? `${lyric.timings.totalMs} ms` : '—';
+  el.cached.textContent = lyric.status === 'ready' ? (lyric.cached ? '是' : '否') : '—';
+  const cover = settings.covers && /^data:image\/(jpeg|png|webp|gif|avif);base64,/i.test(lyric.cover) ? lyric.cover : null;
+  if (cover !== el.cover.getAttribute('src')) {
+    el.cover.hidden = true;
+    if (cover) el.cover.src = cover;
+    else el.cover.removeAttribute('src');
+  }
+  el.coverState.textContent = !settings.covers ? '已关闭' : !cover ? '无'
+    : !el.cover.complete ? '加载中' : el.cover.naturalWidth ? '已加载' : '加载失败';
+  el.refreshBtn.disabled = !media || media.stale || lyric.status === 'loading';
+  el.diagnoseBtn.disabled = !media || media.stale;
+  renderCache();
+  renderAttempts();
+  index = -2;
+  paint();
+}
+
+el.cover.onload = () => { el.cover.hidden = false; el.coverState.textContent = '已加载'; };
+el.cover.onerror = () => { el.cover.hidden = true; el.coverState.textContent = '加载失败'; };
 
 const DEMO_LINES = [
   { t: 0, text: '夜色落在肩上', tr: 'Night settles on your shoulders', end: 4200 },
@@ -161,315 +198,218 @@ for (const line of DEMO_LINES) {
   line.words = chars.map((char, index) => ({ t: line.t + index * step, d: step, text: char }));
 }
 
-function initDemo() {
-  state.media = {
-    title: '夜色降落',
-    artist: '星幕计划',
-    album: '演示曲目',
-    playing: true,
-    posMs: 26800,
-    endMs: 52000,
-    source: 'netease',
-    sourceLabel: '网易云音乐',
-    at: Date.now(),
-    clockFallback: false,
+function showDemo() {
+  preview = true;
+  el.report.hidden = true;
+  el.eventFeedback.textContent = '';
+  diagnosis = null;
+  state = {
+    media: {
+      title: '夜色降落', artist: '星幕计划', album: '演示曲目', sourceLabel: '网易云音乐',
+      playing: true, posMs: 0, endMs: 52000, at: Date.now(),
+    },
+    lyric: {
+      status: 'ready', provider: 'netease', lines: DEMO_LINES, timings: { totalMs: 214 },
+      attempts: [
+        { provider: 'netease', ok: true, ms: 214 },
+        { provider: 'qq', ok: true, ms: 386 },
+        { provider: 'kugou', ok: true, ms: 441 },
+      ],
+    },
+    settings: { translation: true, karaoke: true, covers: true, motion: state.settings.motion },
+    cache: { entries: 1 },
+    sidecar: { state: 'demo' },
   };
-  state.lyric = {
-    status: 'ready',
-    provider: 'netease',
-    lines: DEMO_LINES,
-    timings: { totalMs: 214 },
-    attempts: [
-      { provider: 'netease', ok: true, ms: 214 },
-      { provider: 'qq', ok: true, ms: 386 },
-      { provider: 'kugou', ok: true, ms: 441 },
-    ],
-    cached: false,
-    cover: null,
-  };
-  state.sidecar = { state: 'running' };
-  state.cache = { entries: 1 };
-  state.providers = [
-    { id: 'netease', label: '网易云音乐' },
-    { id: 'qq', label: 'QQ 音乐' },
-    { id: 'kugou', label: '酷狗音乐' },
-  ];
-  state.index = -2;
-  renderAll();
+  render();
+  feedback('示例数据，仅在此页面模拟。');
 }
 
-function demoReply(action) {
-  if (action === 'snapshot') {
-    return {
-      media: state.media,
-      lyric: state.lyric,
-      settings: state.settings,
-      sidecar: state.sidecar,
-      cache: state.cache,
-      providers: state.providers,
-    };
+function applySnapshot(snapshot) {
+  if (!preview && snapshot.lyric.revision < state.lyric.revision) return;
+  if (preview || !logs.length) log('已连接天枢');
+  if (preview) {
+    el.report.hidden = true;
+    el.eventFeedback.textContent = '';
   }
-  if (action === 'lyric:refresh' || action === 'lyric:search') return state.lyric;
-  if (action === 'diagnose') {
-    return {
-      ok: true,
-      provider: 'netease',
-      lines: DEMO_LINES.length,
-      elapsedMs: 214,
-      attempts: state.lyric.attempts,
-    };
-  }
-  if (action === 'cache:clear') {
-    state.cache = { entries: 0 };
-    return { ok: true, cache: state.cache };
-  }
-  if (action === 'media:demo') {
-    initDemo();
-    return { ok: true };
-  }
-  return { ok: true };
+  state = snapshot;
+  preview = false;
+  diagnosis = null;
+  el.feedback.textContent = '';
+  render();
 }
 
-function renderAll() {
-  renderMedia();
-  renderLyric(true);
-  renderStatus();
-  renderAttempts(state.lyric?.attempts);
-}
-
-function renderMedia() {
-  const media = state.media;
-  el.title.textContent = media?.title || '等待播放';
-  el.sub.textContent = media
-    ? [media.artist, media.album, media.sourceLabel].filter(Boolean).join(' · ')
-    : '在 QQ 音乐、酷狗或网易云播放歌曲';
-  el.sourceBadge.textContent = media?.sourceLabel || '--';
-  el.playing.textContent = media ? (media.playing ? '播放中' : '暂停') : '--';
-  el.clockMode.textContent = media?.clockFallback ? '本地兜底时钟' : media ? 'SMTC 时间轴' : '';
-  el.livePill.classList.toggle('live', Boolean(media?.playing));
-  el.livePill.classList.toggle('warn', Boolean(media && !media.playing));
-  el.livePill.replaceChildren();
-  const dot = document.createElement('i');
-  const text = document.createElement('span');
-  text.textContent = media ? (media.playing ? 'LIVE' : 'PAUSED') : 'WAIT';
-  el.livePill.append(dot, text);
-
-  const sidecar = state.sidecar?.state;
-  el.sidecar.textContent = sidecar === 'running' ? '已连接' : sidecar === 'unsupported' ? '平台不支持' : sidecar === 'error' ? '启动失败' : sidecar === 'unavailable' ? '宿主未开放' : '检测中';
-  el.sidecarPill.textContent = sidecar === 'running' ? 'SMTC 已连接' : 'SMTC ' + (state.sidecar?.state || '检测中');
-
-  if (state.settings.covers && state.lyric?.cover) {
-    el.cover.style.backgroundImage = `url("${state.lyric.cover}")`;
-    el.cover.classList.add('has-cover');
-    el.coverState.textContent = `${Math.round(state.lyric.cover.length / 1024)} KB`;
-  } else {
-    el.cover.style.backgroundImage = '';
-    el.cover.classList.remove('has-cover');
-    el.coverState.textContent = state.lyric?.source?.coverUrl ? '已取地址' : '无';
-  }
-
-  el.cache.textContent = `${state.cache?.entries ?? 0} 首`;
-  el.matchMode.textContent = state.settings.matchMode || 'fast';
-}
-
-function renderStatus() {
-  const lyric = state.lyric || {};
-  el.provider.textContent = lyric.provider ? (LABELS[lyric.provider] || lyric.provider) : '--';
-  const words = (lyric.lines || []).reduce((n, line) => n + (line.words?.length || 0), 0);
-  el.lines.textContent = lyric.lines?.length ? `${lyric.lines.length} 行 / ${words} 字` : '--';
-  el.timing.textContent = lyric.timings ? `${lyric.timings.totalMs} ms` : '--';
-  el.cached.textContent = lyric.status === 'ready' ? (lyric.cached ? '是' : '否') : '--';
-  el.clock.textContent = state.media?.clockFallback ? 'SMTC 无时间轴 · 本地走时' : 'SMTC';
-  const idx = state.index >= 0 ? state.index + 1 : 0;
-  const total = lyric.lines?.length || 0;
-  el.idx.textContent = total ? `第 ${idx} / ${total} 行` : '--';
-  const line = state.index >= 0 ? lyric.lines[state.index] : null;
-  el.chip.textContent = line?.text ? `♪ ${line.text}` : `♪ ${state.media?.title || '--'}`;
-}
-
-function renderLyric(force = false) {
-  const time = nowMs();
-  const lines = state.lyric?.lines || [];
-  const index = lineIndexAt(lines, time);
-  if (!force && index === state.index) return;
-  state.index = index;
-  state.wordIndex = -2;
-  const line = index >= 0 ? lines[index] : null;
-  const next = index >= 0 ? lines[index + 1] : lines[0];
-  const text = line?.text || (state.lyric.status === 'ready' ? '♪ 前奏' : '歌词会出现在这里');
-  el.line.textContent = '';
-  state.words = [];
-  if (line?.words?.length && state.settings.karaoke) {
-    for (const word of line.words) {
-      const span = document.createElement('span');
-      span.className = 'w';
-      span.textContent = word.text;
-      el.line.appendChild(span);
-      state.words.push(span);
+function handlePush(message) {
+  if (!message || !visible || preview) return;
+  const { media, lyric, sidecar, settings } = state;
+  if (message.type === 'tick') {
+    const next = message.media;
+    state.media = next;
+    if (message.sidecar) state.sidecar = message.sidecar;
+    if (message.settings) state.settings = message.settings;
+    const changed = next?.title !== media?.title || next?.artist !== media?.artist || next?.app !== media?.app;
+    if (changed) {
+      state.lyric = { status: 'idle', revision: lyric.revision };
+      diagnosis = null;
+      el.feedback.textContent = '';
+      log(next ? '检测到新曲目' : '播放已结束');
+    } else if (next?.playing !== media?.playing) {
+      log(next.playing ? '继续播放' : '播放暂停');
+    } else if (next?.clockSource === media?.clockSource && next?.windowSession === media?.windowSession && next?.stale === media?.stale &&
+        sidecar.state === state.sidecar.state && settings.offsetMs === state.settings.offsetMs &&
+        next?.album === media?.album && next?.sourceLabel === media?.sourceLabel) {
+      paint();
+      return;
     }
-  } else {
-    el.line.textContent = text;
-  }
-  el.tr.textContent = state.settings.translation ? line?.tr || '' : '';
-  el.next.textContent = next?.text ? `下一句 · ${next.text}` : '';
-}
-
-function paint() {
-  if (!state.media) {
-    el.bar.style.transform = 'scaleX(0)';
-    el.pos.textContent = '0:00 / 0:00';
-    return;
-  }
-  const time = nowMs();
-  const total = duration();
-  el.bar.style.transform = `scaleX(${total > 0 ? Math.min(1, time / total).toFixed(4) : 0})`;
-  el.pos.textContent = `${fmt(time)} / ${fmt(total)}`;
-  renderLyric();
-  const line = state.index >= 0 ? state.lyric.lines[state.index] : null;
-  if (line?.words?.length && state.words.length) {
-    let wordIndex = -1;
-    for (let i = 0; i < line.words.length; i++) if (line.words[i].t <= time) wordIndex = i;
-    if (wordIndex !== state.wordIndex) {
-      state.wordIndex = wordIndex;
-      state.words.forEach((node, i) => node.classList.toggle('done', i <= wordIndex));
+  } else if (message.type === 'lyric') {
+    const next = message.lyric;
+    if (!next || next.revision < lyric.revision) return;
+    state.lyric = next;
+    if (next.status !== lyric.status || next.revision !== lyric.revision) {
+      diagnosis = null;
+      if (!busy) el.feedback.textContent = '';
+      if (next.status === 'ready') {
+        log(`${labels[next.provider] || '词源'} · ${next.lines.length} 行${next.cached ? ' · 读取缓存' : ''}`);
+      } else if (next.status === 'error' || next.status === 'notfound') {
+        feedback(`取词失败，${reason(next.error)}。请检查词源或刷新重试。`, true);
+      }
     }
-  }
-  if (state.media.playing && Date.now() - state.lastLogPos > 2000) {
-    state.lastLogPos = Date.now();
-    log('', `POS ${fmt(time)} · fallback=${Boolean(state.media.clockFallback)} · idx=${state.index}`);
-  }
-}
-
-function renderAttempts(attempts) {
-  el.attempts.replaceChildren();
-  for (const attempt of attempts || []) {
-    const row = document.createElement('div');
-    row.className = `attempt ${attempt.ok ? 'ok' : 'fail'}`;
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = LABELS[attempt.provider] || attempt.provider;
-    const ms = document.createElement('span');
-    ms.className = 'ms';
-    ms.textContent = attempt.ok ? `${attempt.ms} ms` : `失败 ${attempt.ms} ms`;
-    row.append(dot, name, ms);
-    el.attempts.appendChild(row);
-  }
-  if (!attempts?.length) {
-    const empty = document.createElement('div');
-    empty.className = 'attempt';
-    empty.textContent = '暂无尝试记录';
-    el.attempts.appendChild(empty);
-  }
-}
-
-async function send(action, payload = {}) {
-  if (!view) return demoReply(action, payload);
-  try {
-    return await view.ask({ action, ...payload });
-  } catch (error) {
-    log('fail', `${action} 失败：${error.message}`);
-    return null;
-  }
-}
-
-el.refreshBtn.addEventListener('click', async () => {
-  log('', '手动刷新歌词');
-  const lyric = await send('lyric:refresh');
-  if (lyric) {
-    state.lyric = lyric;
-    state.index = -2;
-    renderAll();
-  }
-});
-
-el.diagnoseBtn.addEventListener('click', async () => {
-  log('', '测试三源延迟…');
-  const result = await send('diagnose');
-  if (!result?.ok) {
-    log('fail', `三源测试失败：${result?.error || '未知'}`);
+  } else if (message.type === 'cache') {
+    state.cache = message.cache;
+    renderCache();
     return;
-  }
-  renderAttempts(result.attempts);
-  log('lyric', `DIAG ${LABELS[result.provider] || result.provider} · ${result.lines} 行 · ${result.elapsedMs}ms`);
-});
+  } else if (message.type === 'settings') {
+    state.settings = { ...settings, ...message.settings };
+  } else return;
+  render();
+}
 
-el.demoBtn.addEventListener('click', async () => {
-  log('', '模拟播放：晴天 — 周杰伦');
-  await send('media:demo', { title: '晴天', artist: '周杰伦', playing: true, posMs: 30000, endMs: 269000 });
-});
-
-el.cacheBtn.addEventListener('click', async () => {
-  await send('cache:clear');
-  state.cache = { entries: 0 };
-  renderMedia();
-  log('', '本地歌词缓存已清空');
-});
-
-el.copyBtn.addEventListener('click', async () => {
-  const report = {
-    at: new Date().toISOString(),
-    media: state.media,
-    lyric: { status: state.lyric.status, provider: state.lyric.provider, lines: state.lyric.lines?.length, timings: state.lyric.timings, cached: state.lyric.cached, attempts: state.lyric.attempts },
-    sidecar: state.sidecar,
-    cache: state.cache,
-    logs: state.logs.slice(-40),
-  };
-  const text = JSON.stringify(report, null, 2);
+async function run(button, task) {
+  if (busy) return;
+  busy = true;
+  button.setAttribute('aria-busy', 'true');
+  const group = [el.demoBtn, el.refreshBtn, el.diagnoseBtn, el.cacheBtn];
+  group.forEach(item => item.setAttribute('aria-disabled', 'true'));
   try {
-    await navigator.clipboard.writeText(text);
-    log('', '诊断 JSON 已复制');
+    await task();
   } catch {
-    const area = document.createElement('textarea');
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand('copy');
-    area.remove();
-    log('', '诊断 JSON 已复制（兼容模式）');
+    feedback('请求失败，请检查天枢连接后重试。', true, button === el.cacheBtn ? el.eventFeedback : el.feedback);
+  } finally {
+    busy = false;
+    button.removeAttribute('aria-busy');
+    group.forEach(item => item.removeAttribute('aria-disabled'));
+  }
+}
+
+el.demoBtn.onclick = () => run(el.demoBtn, async () => {
+  if (standalone || !preview) return showDemo();
+  applySnapshot(await view.ask({ action: 'snapshot' }));
+});
+
+el.refreshBtn.onclick = () => run(el.refreshBtn, async () => {
+  feedback('正在刷新歌词…');
+  const media = state.media;
+  const result = preview ? state.lyric : await view.ask({ action: 'lyric:refresh' });
+  if (result.revision < state.lyric.revision || media.title !== state.media?.title || media.artist !== state.media?.artist) {
+    feedback('曲目或歌词已变化，请重新刷新。');
+    return;
+  }
+  state.lyric = result;
+  diagnosis = null;
+  render();
+  if (result.status === 'ready') feedback(preview ? '已刷新示例歌词' : '已刷新歌词');
+  else feedback(`未能刷新歌词，${reason(result.error)}。`, true);
+});
+
+el.diagnoseBtn.onclick = () => run(el.diagnoseBtn, async () => {
+  feedback('正在测试已启用的词源…');
+  const revision = state.lyric.revision;
+  const result = preview
+    ? { ok: true, provider: 'netease', attempts: state.lyric.attempts, elapsedMs: 441 }
+    : await view.ask({ action: 'diagnose' });
+  if (revision !== state.lyric.revision) {
+    feedback('曲目或歌词已变化，请重新测试。');
+    return;
+  }
+  diagnosis = result;
+  renderAttempts();
+  if (!result.ok) feedback(`未找到可用词源，${reason(result.error)}。`, true);
+  else {
+    const passed = result.attempts.filter(item => item.ok).length;
+    feedback(`${preview ? '示例 · ' : ''}${passed} / ${result.attempts.length} 个词源可用，耗时 ${result.elapsedMs} ms`);
   }
 });
 
-if (HOST_MODE) {
-  view = createTpiViewClient();
-  await view.ready();
-  view.onPush(handlePush);
-  view.onVisibilityChange(({ visible }) => {
-    if (visible) {
-      void send('snapshot').then(snapshot => snapshot && applySnapshot(snapshot));
-      startLoop();
-    } else {
-      stopLoop();
+el.cacheBtn.onclick = () => {
+  if (busy) return;
+  el.clearTitle.textContent = preview ? '清空示例缓存？' : '清空歌词缓存？';
+  el.clearHint.textContent = preview ? '仅影响当前模拟，不会清空真实缓存。' : '保留单曲校准和设置。再次播放时需要联网取词。';
+  el.confirmClear.returnValue = '';
+  el.confirmClear.showModal();
+};
+
+el.confirmClear.onclose = () => {
+  if (el.confirmClear.returnValue !== 'clear') return;
+  run(el.cacheBtn, async () => {
+    const reply = preview ? { ok: true, cache: { entries: 0 } } : await view.ask({ action: 'cache:clear' });
+    if (!reply?.ok || reply.cache?.entries !== 0) {
+      feedback('缓存未清空，请重试。', true, el.eventFeedback);
+      return;
     }
+    state.cache = reply.cache;
+    renderCache();
+    feedback(preview ? '示例缓存已清空' : '歌词缓存已清空', false, el.eventFeedback);
   });
-}
+};
 
-function startLoop() {
-  if (state.loopId) return;
-  state.loopId = requestAnimationFrame(loop);
-}
-function stopLoop() {
-  if (state.loopId) cancelAnimationFrame(state.loopId);
-  state.loopId = 0;
-}
-function loop() {
-  if (DEMO && state.media?.playing && nowMs() > duration() + 600) {
-    state.media.posMs = 0;
-    state.media.at = Date.now();
-    state.index = -2;
+el.copyBtn.onclick = async () => {
+  const { media, lyric, cache, sidecar } = state;
+  // Network errors can contain query URLs. Export only diagnostics, never tracks or raw errors.
+  const attempts = (diagnosis || lyric).attempts?.map(({ provider, ok, ms, error }) => ({
+    provider, ok, ms, reason: ok ? undefined : reason(error),
+  }));
+  const report = JSON.stringify({
+    at: new Date().toISOString(), preview, sidecar: sidecar.state, cache,
+    media: media && { source: media.source, playing: media.playing, clockSource: media.clockSource, posMs: media.clockSource === 'waiting' ? null : nowMs(), endMs: media.endMs },
+    lyric: { status: lyric.status, provider: lyric.provider, lines: lyric.lines?.length, index, offsetMs: offset(), timings: lyric.timings, cached: lyric.cached },
+    tested: Boolean(diagnosis), attempts, logs: logs.slice(-40),
+  }, null, 2);
+  try {
+    await navigator.clipboard.writeText(report);
+    el.report.hidden = true;
+    feedback('诊断已复制，不含曲名和歌词。', false, el.eventFeedback);
+  } catch {
+    el.report.value = report;
+    el.report.hidden = false;
+    el.report.focus();
+    el.report.select();
+    feedback('剪贴板不可用，请按 Ctrl+C 复制选中的诊断。', true, el.eventFeedback);
   }
-  paint();
-  state.loopId = requestAnimationFrame(loop);
+};
+
+async function resume() {
+  if (!visible || document.hidden) return clearTimeout(timer);
+  if (preview) return render();
+  try {
+    const snapshot = await view.ask({ action: 'snapshot' });
+    if (!preview && visible) applySnapshot(snapshot);
+  } catch {
+    feedback('未能读取播放状态，请重新打开歌词测试。', true);
+  }
 }
 
-if (DEMO) {
-  initDemo();
-  log('', '本地演示模式：示例歌曲 + 模拟推进');
+reduced.addEventListener('change', render);
+document.addEventListener('visibilitychange', resume);
+if (standalone) {
+  showDemo();
 } else {
-  const snapshot = await send('snapshot');
-  if (snapshot) applySnapshot(snapshot);
-  else renderAll();
-  log('', '实时测试页已连接');
+  el.demoBtn.disabled = true;
+  await view.ready();
+  el.demoBtn.disabled = false;
+  view.onPush(handlePush);
+  view.onVisibilityChange(event => {
+    visible = event.visible;
+    hostReduced = event.reducedMotion;
+    void resume();
+  });
+  await resume();
 }
-startLoop();
