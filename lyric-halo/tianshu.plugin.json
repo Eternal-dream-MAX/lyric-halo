@@ -1,0 +1,138 @@
+{
+  "$tpi": "3.0",
+  "kind": "tianshu.plugin",
+  "id": "lyric-halo",
+  "displayName": "星幕歌词",
+  "version": "1.4.8",
+  "description": "边聊边看的低延迟同步歌词：自动识别 QQ 音乐、酷狗音乐与网易云音乐的播放进度，优先取播放端同源歌词，可按句一键对齐并按曲记忆；仅发送歌名与歌手到公开歌词接口，支持翻译、逐字高亮、封面与自动避让。",
+  "entry": "index.mjs",
+  "engines": {
+    "tianshu": ">=1.0.0"
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:ambient",
+    "onView:tune",
+    "onView:lab"
+  ],
+  "capabilities": [
+    "ui",
+    "net",
+    "sidecars",
+    "storage",
+    "tools",
+    "background"
+  ],
+  "permissions": {
+    "net": {
+      "hosts": [
+        "music.163.com",
+        "c.y.qq.com",
+        "y.qq.com",
+        "songsearch.kugou.com",
+        "krcs.kugou.com",
+        "lyrics.kugou.com",
+        "y.gtimg.cn",
+        "imge.kugou.com",
+        "*.music.126.net",
+        "lrclib.net"
+      ],
+      "useHostProxy": true
+    },
+    "sidecars": {
+      "allow": true
+    },
+    "ui": {
+      "ambient": true,
+      "features": [
+        "clipboard-write"
+      ]
+    },
+    "resources": {
+      "memoryMb": 256,
+      "workers": false
+    }
+  },
+  "contributes": {
+    "tools": [
+      {
+        "name": "lyric_now_playing",
+        "description": "读取系统当前播放的歌曲与当前歌词行（支持 QQ 音乐、酷狗、网易云）"
+      },
+      {
+        "name": "lyric_search",
+        "description": "按歌名与歌手检索并加载同步歌词，可覆盖自动检测结果"
+      },
+      {
+        "name": "lyric_tune",
+        "description": "调整歌词延迟、字号、悬浮透明度与显示行数等设置"
+      }
+    ],
+    "ui": {
+      "views": [
+        {
+          "id": "ambient",
+          "title": "星幕歌词",
+          "entry": "views/app.html",
+          "coi": true,
+          "fullBleed": true,
+          "retainContextWhenHidden": true
+        },
+        {
+          "id": "tune",
+          "title": "歌词设置",
+          "entry": "views/app.html",
+          "coi": true,
+          "fullBleed": true
+        },
+        {
+          "id": "lab",
+          "title": "歌词实时测试",
+          "entry": "views/lab.html",
+          "coi": true,
+          "fullBleed": true,
+          "retainContextWhenHidden": true
+        }
+      ],
+      "ambientLayers": [
+        {
+          "id": "lyric-ambient",
+          "label": "星幕歌词",
+          "view": "ambient"
+        }
+      ],
+      "statusItems": [
+        {
+          "id": "now",
+          "position": "composer"
+        }
+      ],
+      "composerActions": [
+        {
+          "id": "lyric-tune",
+          "label": "歌词",
+          "view": "tune",
+          "icon": "assets/icon.svg",
+          "tooltip": "歌词与显示设置"
+        }
+      ],
+      "navigation": [
+        {
+          "view": "lab",
+          "label": "歌词测试",
+          "icon": "assets/icon.svg",
+          "order": 41
+        }
+      ]
+    },
+    "sidecars": [
+      {
+        "id": "smtc",
+        "binaries": {
+          "win32-x64": "sidecars/smtc-win32-x64.exe"
+        },
+        "argsValidator": []
+      }
+    ]
+  }
+}

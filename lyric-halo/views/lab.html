@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>星幕歌词 · 实时测试</title>
+  <link rel="stylesheet" href="./lab.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="mark">♪</span>
+      <div>
+        <h1>星幕歌词 · 实时测试</h1>
+        <p>SMTC 会话 → 三源取词 → 输入区状态行</p>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="livePill"><i></i>WAIT</span>
+      <span class="pill" id="sidecarPill">SMTC 检测中</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card live">
+      <div class="track">
+        <div class="cover" id="cover">♪</div>
+        <div class="track-meta">
+          <h2 id="title">等待播放</h2>
+          <p id="sub">在 QQ 音乐、酷狗或网易云播放歌曲</p>
+        </div>
+        <span class="badge" id="sourceBadge">--</span>
+      </div>
+
+      <div class="lyric">
+        <p class="line" id="line">歌词会出现在这里</p>
+        <p class="tr" id="tr"></p>
+        <p class="next" id="next"></p>
+      </div>
+
+      <div class="progress"><i id="bar"></i></div>
+      <div class="meta">
+        <span id="pos">0:00 / 0:00</span>
+        <span id="idx">--</span>
+        <span id="clockMode"></span>
+      </div>
+    </section>
+
+    <section class="card status">
+      <h3>会话</h3>
+      <div class="kv"><span>SMTC 侧车</span><b id="sidecar">检测中</b></div>
+      <div class="kv"><span>播放状态</span><b id="playing">--</b></div>
+      <div class="kv"><span>位置来源</span><b id="clock">--</b></div>
+      <div class="kv"><span>缓存</span><b id="cache">0 首</b></div>
+      <div class="kv"><span>匹配策略</span><b id="matchMode">fast</b></div>
+      <div class="kv"><span>状态行文本</span><b id="chip" class="chip">--</b></div>
+
+      <h3>取词</h3>
+      <div class="kv"><span>来源</span><b id="provider">--</b></div>
+      <div class="kv"><span>行数 / 逐字</span><b id="lines">--</b></div>
+      <div class="kv"><span>耗时</span><b id="timing">--</b></div>
+      <div class="kv"><span>缓存命中</span><b id="cached">--</b></div>
+      <div class="kv"><span>封面</span><b id="coverState">--</b></div>
+
+      <h3>三源尝试</h3>
+      <div class="attempts" id="attempts"></div>
+    </section>
+
+    <section class="card log-card">
+      <header class="log-head">
+        <h3>事件</h3>
+        <div class="actions">
+          <button type="button" id="refreshBtn">刷新歌词</button>
+          <button type="button" id="diagnoseBtn">测试三源</button>
+          <button type="button" id="demoBtn">模拟播放</button>
+          <button type="button" id="cacheBtn">清空缓存</button>
+          <button type="button" id="copyBtn">复制诊断</button>
+        </div>
+      </header>
+      <div class="log" id="log"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./lab.mjs"></script>
+</body>
+</html>
