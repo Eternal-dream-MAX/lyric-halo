@@ -48,22 +48,16 @@ node ../scratch/static-server.mjs .. 8787
 
 ## 伴生进程重新编译
 
-需要 Rust 1.98+ 与 llvm-mingw，链接器配置在 `../scratch/smtc-bridge/.cargo/config.toml`：
-
-```bash
-cd ../scratch/smtc-bridge
-cargo build --release --target x86_64-pc-windows-gnu
-cp target/x86_64-pc-windows-gnu/release/smtc-bridge.exe ../../lyric-halo/sidecars/smtc-win32-x64.exe
-```
+Windows x64 版本使用 Rust 的 `x86_64-pc-windows-msvc` 目标和锁定的 Cargo 依赖。请从源码仓库根目录按 [README 构建步骤](https://github.com/Eternal-dream-MAX/lyric-halo#构建-windows-伴生程序)编译并复制伴生程序。
 
 ## 发布
 
 ```bash
-~/.local/bin/xiaosi check . --lane official_reviewed --remote --json
-~/.local/bin/xiaosi pack . --platforms win32-x64 --json
+~/.local/bin/xiaosi check . --lane official_reviewed --platforms win32-x64 --remote --json
+~/.local/bin/xiaosi pack . --platforms win32-x64 --out ../lyric-halo-win32-x64.zip --json
 ~/.local/bin/xiaosi publish . --lane official_reviewed --platforms win32-x64 \
-  --source-url <https-repo> --license MIT \
-  --data-use "本地读取系统媒体信息与公开歌词接口，不上传任何个人数据" \
+  --source-url https://github.com/Eternal-dream-MAX/lyric-halo --license Apache-2.0 \
+  --data-use "本机读取系统媒体信息。缺进度时识别酷狗底栏时码和同曲续播记录，或核对网易云窗口、音频会话、最新播放记录和进度条。不录音，不上传图像和播放记录。向音乐平台或 LRCLIB 发送歌名、歌手、曲目标识、时长等以获取歌词和封面。设置、缓存与偏移保存在本地。" \
   --release-notes "..." --json
 ```
 
