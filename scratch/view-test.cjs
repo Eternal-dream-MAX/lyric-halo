@@ -35,7 +35,7 @@ async function main() {
         const value = action === 'snapshot' ? fixture : action === 'settings:set' ? { settings: fixture.settings }
           : action === 'cache:stats' ? fixture.cache
           : action === 'cache:clear' ? { ok: false, error: '清空失败' } : { ...lyric, ok: true };
-        send({ type: 'reply', id: data.id, ok: true, value });
+        send({ type: 'reply', id: data.id, ok: !window.rejectSnapshot || action !== 'snapshot', value });
       };
       frame.src = '/views/app.html';
       document.body.append(frame);
@@ -120,6 +120,50 @@ async function main() {
     await card.waitFor({ state: 'visible' });
     await page.evaluate(() => send({ type: 'push', message: { type: 'settings', settings: { hideWhenPaused: true } } }));
     await card.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 327, height: 240 });
+    await page.evaluate(() => {
+      window.mode = 'tune';
+      fixture.media = null;
+      fixture.lyric = { status: 'idle', lines: [], revision: 5 };
+      fixture.sidecar = { state: 'running' };
+      document.querySelector('iframe').src = '/views/app.html?startup';
+    });
+    await f.locator('#tuneCur').getByText('播放歌曲后自动显示歌词').waitFor();
+    const connection = state => page.evaluate(state => send({ type: 'push',
+      message: { type: 'tick', media: null, sidecar: { state } } }), state);
+    await connection('unavailable');
+    await f.locator('#tuneCur').getByText('请更新客户端并重新启用').waitFor();
+    await tab('about').click();
+    await f.locator('#startupHint').getByText(/缺少伴生进程接口/).waitFor();
+    await connection('error');
+    await f.locator('#startupHint').getByText(/检查插件/).waitFor();
+    await connection('running');
+    await f.locator('#tuneTitle').getByText('等待播放').waitFor();
+    await f.locator('#visibilityBtn').click();
+    await f.locator('#tuneCur').getByText(/眼睛开启/).waitFor();
+    await page.setViewportSize({ width: 900, height: 740 });
+    await page.evaluate(() => {
+      window.mode = 'lab';
+      fixture.sidecar = { state: 'unavailable' };
+      document.querySelector('iframe').src = '/views/lab.html';
+    });
+    await f.locator('#sub').getByText(/更新客户端/).waitFor();
+    await connection('running');
+    await f.locator('#sub').getByText(/自动显示/).waitFor();
+    await f.locator('#log').getByText(/SMTC 已连接/).waitFor();
+    await page.evaluate(() => {
+      window.rejectSnapshot = true;
+      document.querySelector('iframe').src = '/views/lab.html?offline';
+    });
+    await f.locator('#title').getByText('未收到插件响应').waitFor();
+    await connection('running');
+    await f.locator('#title').getByText('等待播放').waitFor();
+    assert.equal(await f.locator('#feedback').textContent(), '');
+    await page.evaluate(() => {
+      window.mode = 'tune';
+      document.querySelector('iframe').src = '/views/app.html?offline';
+    });
+    await f.locator('#tuneCur').getByText('请检查插件是否已启用').waitFor();
     assert.deepEqual(errors, []);
     console.log('VIEW TEST OK');
   } finally {

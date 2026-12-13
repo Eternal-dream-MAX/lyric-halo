@@ -3,6 +3,7 @@ import { fillPercent } from '../lib/highlight.mjs';
 import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { clockLabels, estimate as estimateClock, sync as syncClock } from '../lib/sync.mjs';
 import { dockPosition, springStep } from '../lib/spring.mjs';
+import { startup } from '../lib/startup.mjs';
 
 const HOST_MODE = window.parent !== window;
 const params = new URLSearchParams(location.search);
@@ -98,9 +99,10 @@ function notify(text) {
 async function send(action, payload = {}) {
   try {
     if (DEMO) return demoReply(action, payload);
+    if (action === 'snapshot' && state.mode === 'tune') return (await view.call({ action }, { timeoutMs: 6000 })).value;
     return await view.ask({ action, ...payload });
   } catch (error) {
-    notify(error?.message || '未能连接天枢，请重新打开歌词设置。');
+    if (action !== 'snapshot') notify(error?.message || '未能连接天枢，请重新打开歌词设置。');
     return null;
   }
 }
@@ -169,7 +171,13 @@ async function boot() {
 
 async function refreshSnapshot() {
   const snapshot = await send('snapshot');
-  if (!snapshot) return false;
+  if (!snapshot) {
+    if (state.mode === 'tune' && !state.media) {
+      state.sidecar = { state: 'disconnected' };
+      renderAll();
+    }
+    return false;
+  }
   if (snapshot.lyric?.revision < state.lyric.revision) return true;
   setMedia(snapshot.media);
   if (snapshot.lyric) state.lyric = snapshot.lyric;
@@ -185,15 +193,14 @@ function handlePush(message) {
   if (message.type === 'tick') {
     const prev = state.media;
     const media = message.media;
-    const changed = prev?.title !== media?.title || prev?.artist !== media?.artist ||
+    const connectionChanged = message.sidecar?.state && state.sidecar.state !== message.sidecar.state;
+    const changed = connectionChanged || prev?.title !== media?.title || prev?.artist !== media?.artist ||
       prev?.sourceLabel !== media?.sourceLabel || prev?.playing !== media?.playing ||
       prev?.clockSource !== media?.clockSource;
     setMedia(media, true);
-    if (message.sidecar?.state && state.sidecar.state !== message.sidecar.state) {
-      state.sidecar = message.sidecar;
-      renderStatus();
-    }
+    if (connectionChanged) state.sidecar = message.sidecar;
     if (changed) {
+      renderStatus();
       renderHeader();
       renderIdle();
       paint(true);
@@ -228,7 +235,7 @@ function renderAll() {
 
 function renderHeader() {
   const media = state.media;
-  const title = media?.title || '等待播放';
+  const title = media?.title || startup(state.sidecar.state).title;
   const sub = media
     ? [media.artist, media.sourceLabel, state.lyric.manual ? '手动配词' : '', media.playing ? '' : '已暂停'].filter(Boolean).join(' · ')
     : 'QQ 音乐 · 酷狗音乐 · 网易云音乐';
@@ -369,8 +376,13 @@ function layoutAmbient(instant = false) {
 
 function renderStatus() {
   if (state.mode !== 'tune') return;
-  const status = { running: '已连接', restarting: '重新连接中', unsupported: '平台不支持', error: '启动失败', unavailable: '宿主未开放', stopped: '已断开' };
+  const status = { running: '已连接', restarting: '重新连接中', unsupported: '平台不支持', error: '启动失败', unavailable: '缺少伴生进程接口', stopped: '已断开', disconnected: '插件未响应' };
   el.sidecarText.textContent = status[state.sidecar?.state] || '检测中';
+  el.startupHint.textContent = state.sidecar.state !== 'running' ? startup(state.sidecar.state).hint
+    : !state.settings.enabled ? '会话歌词已隐藏，点右上角的眼睛图标开启。'
+    : !state.media ? startup('running').hint
+    : state.media.clockSource === 'waiting' ? '已识别歌曲，正在等待播放器进度。'
+    : '已识别歌曲。可在「歌词测试」查看进度来源和取词记录。';
   el.cacheText.textContent = `${state.cache?.entries ?? 0} 首`;
   const lyric = state.lyric;
   el.refreshBtn.disabled = !state.media || lyric.status === 'loading';
@@ -382,6 +394,13 @@ function renderStatus() {
 }
 
 function lineText() {
+  if (!state.media && state.mode === 'tune') {
+    if (state.sidecar.state === 'unavailable') return '请更新客户端并重新启用';
+    if (state.sidecar.state === 'disconnected') return '请检查插件是否已启用';
+    if (state.sidecar.state === 'error') return '打开「诊断」查看处理方法';
+    if (state.sidecar.state !== 'running') return startup(state.sidecar.state).hint;
+    return state.settings.enabled ? '播放歌曲后自动显示歌词' : '点右上角眼睛开启会话歌词';
+  }
   switch (state.lyric.status) {
     case 'ready': return state.media?.clockSource === 'waiting' ? '等待播放器进度' : '前奏';
     case 'loading': return '正在查找歌词…';

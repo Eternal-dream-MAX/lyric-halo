@@ -53,7 +53,7 @@ export class MediaWatcher {
 
   async start() {
     if (this.proc || this.stopped) return;
-    if (!this.host.sidecars) {
+    if (typeof this.host.sidecars?.spawn !== 'function') {
       this.setStatus('unavailable', '宿主未开放伴生进程能力');
       return;
     }
@@ -81,9 +81,9 @@ export class MediaWatcher {
         this.retry = setTimeout(() => void this.start(), delay);
         this.retry.unref?.();
       });
-    } catch (error) {
+    } catch {
       if (this.stopped) return;
-      this.setStatus('error', `伴生进程启动失败：${error?.message || error}`);
+      this.setStatus('error', '伴生进程启动失败');
     }
   }
 

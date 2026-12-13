@@ -5,6 +5,7 @@ import { SettingsStore } from './lib/settings.mjs';
 import { MediaWatcher, appInfo, pickSession, stripTrackSuffix } from './lib/media.mjs';
 import { lineIndexAt } from './lib/lrc.mjs';
 import { PlaybackRecovery } from './lib/sync.mjs';
+import { startup } from './lib/startup.mjs';
 
 const VIEW_IDS = ['ambient', 'tune', 'lab'];
 
@@ -152,7 +153,10 @@ export default defineTianshuPlugin({
     });
 
     function computeStatusText() {
-      if (!media) return null;
+      if (!media) {
+        if (sidecarStatus.state === 'running' && !settings.enabled) return '歌词已隐藏 · 点「歌词」开启';
+        return startup(sidecarStatus.state).chip || null;
+      }
       if (currentClock() !== 'waiting' && lyric.status === 'ready' && lyric.lines?.length) {
         const index = lineIndexAt(lyric.lines, livePosition() + effectiveOffset());
         const line = index >= 0 ? lyric.lines[index] : null;
@@ -350,6 +354,7 @@ export default defineTianshuPlugin({
       onMedia: handleSessions,
       onStatus: status => {
         sidecarStatus = status;
+        log('media', status.state);
         pushTick();
       },
       log,
@@ -426,7 +431,10 @@ export default defineTianshuPlugin({
         readOnly: true,
         concurrencySafe: true,
         execute: async () => {
-          if (!media) return { content: '当前没有检测到正在播放的音乐。' };
+          if (!media) {
+            const info = startup(sidecarStatus.state);
+            return { content: `${info.title}。${info.hint}`, structuredContent: { media: null, sidecar: sidecarStatus.state } };
+          }
           const waiting = currentClock() === 'waiting';
           const index = !waiting && lyric.status === 'ready' ? lineIndexAt(lyric.lines, livePosition() + effectiveOffset()) : -1;
           const current = index >= 0 ? lyric.lines[index] : null;

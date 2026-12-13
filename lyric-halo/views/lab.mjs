@@ -2,6 +2,7 @@ import { createTpiViewClient } from '../tpi-view.mjs';
 import { lineIndexAt } from '../lib/lrc.mjs';
 import { fillPercent } from '../lib/highlight.mjs';
 import { clockLabels } from '../lib/sync.mjs';
+import { startup } from '../lib/startup.mjs';
 
 const standalone = window.parent === window || new URLSearchParams(location.search).has('demo');
 const view = standalone ? null : createTpiViewClient();
@@ -9,7 +10,7 @@ const el = Object.fromEntries([...document.querySelectorAll('[id]')].map(node =>
 const labels = { netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', lrclib: 'LRCLIB' };
 const sidecars = {
   running: 'SMTC 已连接', restarting: '正在重新连接', unsupported: '仅支持 Windows',
-  unavailable: '宿主未开放', error: '连接失败', stopped: '已停止',
+  unavailable: '缺少伴生进程接口', error: '连接失败', stopped: '已停止', disconnected: '插件未响应',
 };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 let state = { media: null, lyric: {}, settings: {}, cache: {}, sidecar: {} };
@@ -118,7 +119,7 @@ function paint() {
   if (index !== current) {
     index = current;
     const empty = { loading: '正在查找歌词…', error: '取词失败', notfound: '未找到同步歌词', ready: waiting ? '等待播放器进度' : '前奏' };
-    el.line.textContent = media ? line?.text || empty[lyric.status] || '等待歌词' : '等待播放';
+    el.line.textContent = media ? line?.text || empty[lyric.status] || '等待歌词' : sidecars[state.sidecar.state] || '正在连接';
     el.tr.textContent = settings.translation ? line?.tr || '' : '';
     el.next.textContent = lines[index + 1]?.text ? `下一句 · ${lines[index + 1].text}` : '';
     el.idx.textContent = line ? `第 ${index + 1} / ${lines.length} 行` : '';
@@ -143,10 +144,10 @@ function render() {
   const { media, lyric, settings, sidecar } = state;
   document.documentElement.dataset.motion = hostReduced ? 'off' : settings.motion || 'full';
   el.demoLabel.textContent = standalone ? '重播示例' : preview ? '返回实时' : '模拟播放';
-  el.title.textContent = media?.title || '还没有播放歌曲';
+  const info = startup(sidecar.state);
+  el.title.textContent = media?.title || info.title;
   el.sub.textContent = media ? [media.artist, media.album].filter(Boolean).join(' · ')
-    : sidecar.state === 'running' ? '请在 QQ 音乐、酷狗或网易云播放歌曲'
-    : sidecars[sidecar.state] || '正在连接系统媒体…';
+    : info.hint;
   el.playing.textContent = preview ? '模拟播放' : !media ? '' : media.stale ? '已断开' : media.playing ? '播放中' : '已暂停';
   el.playing.classList.toggle('active', Boolean(media?.playing));
   el.sourceBadge.textContent = media?.sourceLabel || '—';
@@ -227,6 +228,7 @@ function showDemo() {
 function applySnapshot(snapshot) {
   if (!preview && snapshot.lyric.revision < state.lyric.revision) return;
   if (preview || !logs.length) log('已连接天枢');
+  if (preview || snapshot.sidecar.state !== state.sidecar.state) log(sidecars[snapshot.sidecar.state] || '检测媒体连接');
   if (preview) {
     el.report?.remove();
     el.eventFeedback.textContent = '';
@@ -244,7 +246,11 @@ function handlePush(message) {
   if (message.type === 'tick') {
     const next = message.media;
     state.media = next;
-    if (message.sidecar) state.sidecar = message.sidecar;
+    if (message.sidecar) {
+      state.sidecar = message.sidecar;
+      if (sidecar.state === 'disconnected') el.feedback.textContent = '';
+      if (sidecar.state !== state.sidecar.state) log(sidecars[state.sidecar.state] || '检测媒体连接');
+    }
     if (message.settings) state.settings = message.settings;
     const changed = next?.title !== media?.title || next?.artist !== media?.artist || next?.app !== media?.app;
     if (changed) {
@@ -394,10 +400,15 @@ async function resume() {
   if (!visible || document.hidden) return clearTimeout(timer);
   if (preview) return render();
   try {
-    const snapshot = await view.ask({ action: 'snapshot' });
+    const { value: snapshot } = await view.call({ action: 'snapshot' }, { timeoutMs: 6000 });
     if (!preview && visible) applySnapshot(snapshot);
   } catch {
-    feedback('未能读取播放状态，请重新打开歌词测试。', true);
+    if (!preview && visible) {
+      state.sidecar = { state: 'disconnected' };
+      log('插件未响应');
+      render();
+      feedback('未能读取播放状态，请重新打开歌词测试。', true);
+    }
   }
 }
 
@@ -407,7 +418,10 @@ if (standalone) {
   showDemo();
 } else {
   el.demoBtn.disabled = true;
+  const waiting = setTimeout(() => { el.sub.textContent = '仍在等待客户端连接，请确认星幕歌词已启用。'; }, 6000);
   await view.ready();
+  clearTimeout(waiting);
+  el.sub.textContent = '正在读取播放状态…';
   el.demoBtn.disabled = false;
   view.onPush(handlePush);
   view.onVisibilityChange(event => {
