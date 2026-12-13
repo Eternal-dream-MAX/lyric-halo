@@ -157,6 +157,7 @@ export default defineTianshuPlugin({
         if (sidecarStatus.state === 'running' && !settings.enabled) return '歌词已隐藏 · 点「歌词」开启';
         return startup(sidecarStatus.state).chip || null;
       }
+      if (!media.playing && settings.hideWhenPaused) return null;
       if (currentClock() !== 'waiting' && lyric.status === 'ready' && lyric.lines?.length) {
         const index = lineIndexAt(lyric.lines, livePosition() + effectiveOffset());
         const line = index >= 0 ? lyric.lines[index] : null;
@@ -516,6 +517,8 @@ export default defineTianshuPlugin({
       switch (data.action) {
         case 'snapshot':
           return snapshot();
+        case 'playback':
+          return { media: currentMedia(), revision: lyricToken };
         case 'settings:set':
           return { settings: await tune(data.settings || {}), persisted: settingsStore.persisted };
         case 'lyric:refresh':

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>星幕歌词</title>
-  <link rel="stylesheet" href="./app.css?v=155">
+  <link rel="stylesheet" href="./app.css?v=157">
 </head>
 <body>
   <div class="app"></div>
@@ -66,6 +66,14 @@
 
         <div class="panels">
           <div class="panel active" role="tabpanel" id="panel-display" aria-labelledby="tab-display" data-panel="display">
+            <div class="field">
+              <div class="field-label">拖动预览调整位置 <b id="dockLabel">自动</b></div>
+              <div class="position-map" id="dockMap">
+                <button type="button" id="dockHandle" title="拖动歌词，或使用方向键微调" aria-label="歌词位置，方向键微调">
+                  ⠿ 歌词
+                </button>
+              </div>
+            </div>
             <div class="sliders">
               <label class="field">
                 <span class="field-label">歌词字号 <b data-output="fontSize">24</b></span>
@@ -171,6 +179,6 @@
       </div>
     </section>
   </template>
-  <script type="module" src="./app.mjs?v=156"></script>
+  <script type="module" src="./app.mjs?v=157"></script>
 </body>
 </html>

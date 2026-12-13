@@ -63,6 +63,7 @@ let lastIndex = -2;
 let playerTab = 'display';
 const layout = { x: 0, y: 0, vx: 0, vy: 0, targetX: 0, targetY: 0, ready: false };
 let layoutRaf = 0;
+let playbackCheck;
 
 function setMedia(media, smooth = false) {
   const prev = state.media;
@@ -73,6 +74,29 @@ function setMedia(media, smooth = false) {
     playing: media?.playing,
     transitMs: media?.playing ? Math.max(0, Date.now() - (media.at || Date.now())) : 0,
   }, performance.now(), { snapThreshold: smooth && same ? 400 : 0 });
+  clearTimeout(playbackCheck);
+  if (media?.playing && !DEMO && visible) playbackCheck = setTimeout(checkPlayback, 1500);
+}
+
+// A pause may be the last event from the player. Never extrapolate indefinitely if that event was lost.
+async function checkPlayback() {
+  const sample = state.media;
+  if ((!sample?.playing && !sample?.stale) || !visible) return;
+  try {
+    const { value } = await view.call({ action: 'playback' }, { timeoutMs: 1200 });
+    if (state.media !== sample || !visible) return;
+    if (value.revision !== undefined && value.revision !== state.lyric.revision) {
+      setMedia(null);
+      renderIdle();
+      await refreshSnapshot();
+      return;
+    }
+    handlePush({ type: 'tick', media: value.media });
+  } catch {
+    if (state.media !== sample || !visible) return;
+    handlePush({ type: 'tick', media: { ...sample, posMs: currentTime(), playing: false, stale: true } });
+    playbackCheck = setTimeout(checkPlayback, 3000);
+  }
 }
 
 function currentTime() {
@@ -139,6 +163,9 @@ async function boot() {
     view = createTpiViewClient();
     const hello = await view.ready();
     state.mode = hello.view === 'tune' ? 'tune' : 'ambient';
+    if (state.mode === 'ambient' && hello.context?.lyricHandleOrigin) {
+      connectLyricHandle(hello.context.lyricHandleOrigin);
+    }
     if (state.mode === 'ambient' && hello.context?.followsHostColorScheme === true) {
       document.documentElement.classList.add('adaptive-canvas');
     }
@@ -193,6 +220,7 @@ function handlePush(message) {
   if (message.type === 'tick') {
     const prev = state.media;
     const media = message.media;
+    if (media?.at && prev?.at && media.at < prev.at) return;
     const connectionChanged = message.sidecar?.state && state.sidecar.state !== message.sidecar.state;
     const changed = connectionChanged || prev?.title !== media?.title || prev?.artist !== media?.artist ||
       prev?.sourceLabel !== media?.sourceLabel || prev?.playing !== media?.playing ||
@@ -280,31 +308,55 @@ function applyCover(node, cover, provider) {
 function renderIdle() {
   if (state.mode !== 'ambient') return;
   const ready = state.media?.clockSource !== 'waiting' && state.lyric.status === 'ready' && state.lyric.lines?.length;
-  const hidden = !ready || !state.settings.enabled || (state.settings.hideWhenPaused && !state.media?.playing);
+  const hidden = !state.media || !ready || !state.settings.enabled || (state.settings.hideWhenPaused && !state.media.playing);
   if (el.ambientView.hidden === hidden) return;
   el.ambientView.hidden = hidden;
-  if (hidden) stopLoop();
+  if (hidden) { stopLoop(); reportCapsule(); }
   else layoutAmbient(true);
+}
+
+// The background iframe stays pointer-transparent. Only a supporting host owns the drag target.
+let reportCapsule = () => {};
+function connectLyricHandle(origin) {
+  let last;
+  reportCapsule = () => {
+    const shown = !el.ambientView.hidden && state.settings.style === 'capsule';
+    const rect = shown ? el.ambientCard.getBoundingClientRect() : null;
+    const bounds = rect && { x: rect.x, y: rect.y, width: Math.round(rect.width), height: Math.round(rect.height) };
+    const key = JSON.stringify(bounds);
+    if (last === key) return;
+    last = key;
+    window.parent.postMessage({ type: 'lyric-halo:bounds', bounds }, origin);
+  };
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.origin !== origin || event.data?.type !== 'lyric-halo:move') return;
+    const { x, y, commit } = event.data;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || el.ambientView.hidden) return;
+    const patch = customDock(x, y);
+    if (commit) patchSettings(patch);
+    else layoutAmbient(true, patch);
+  });
 }
 
 function applyStage() {
   el.ambientStage.style.transform = `translate3d(${layout.x.toFixed(2)}px, ${layout.y.toFixed(2)}px, 0)`;
+  reportCapsule();
 }
 
-function layoutAmbient(instant = false) {
+function layoutAmbient(instant = false, position = state.settings) {
   if (state.mode !== 'ambient' || !el.ambientCard || !el.ambientStage) return;
   const width = window.innerWidth;
   const height = window.innerHeight;
   const thread = Math.min(780, width * 0.62);
   const side = Math.max(0, (width - thread) / 2);
   const style = state.settings.style === 'card' ? 'card' : 'capsule';
-  const dock = state.settings.dock || 'auto';
+  const dock = position.dock || 'auto';
   const autoSide = dock === 'auto' && style === 'capsule' && side >= 316;
 
   // The capsule is a fixed-width frame: only the window size may change it, never the lyric
   // text, so the card cannot slide sideways when lines swap.
   if (style === 'capsule') {
-    const room = autoSide ? side - 20 : width - 40;
+    const room = side >= 316 && (autoSide || dock === 'custom') ? side - 20 : width - 40;
     const target = Math.round(Math.min(width - 24, Math.max(240, Math.min(420, room))));
     if (el.ambientCard.__w !== target) {
       el.ambientCard.__w = target;
@@ -324,6 +376,8 @@ function layoutAmbient(instant = false) {
     cardW,
     cardH,
     mode: autoSide ? 'right' : dock,
+    dockX: position.dockX,
+    dockY: position.dockY,
     reserveTop: 72,
     reserveBottom: 140,
     margin: width < 280 ? 12 : 20,
@@ -381,6 +435,8 @@ function renderStatus() {
   el.startupHint.textContent = state.sidecar.state !== 'running' ? startup(state.sidecar.state).hint
     : !state.settings.enabled ? '会话歌词已隐藏，点右上角的眼睛图标开启。'
     : !state.media ? startup('running').hint
+    : state.media.stale ? '连接中断，正在重新核对播放状态。'
+    : !state.media.playing && state.settings.hideWhenPaused ? '已暂停，恢复播放后会自动显示歌词。'
     : state.media.clockSource === 'waiting' ? '已识别歌曲，正在等待播放器进度。'
     : '已识别歌曲。可在「歌词测试」查看进度来源和取词记录。';
   el.cacheText.textContent = `${state.cache?.entries ?? 0} 首`;
@@ -641,6 +697,7 @@ function applySettings(settings, persisted) {
       : '本地存储不可写，设置仅在本次会话生效。';
     el.visibilityBtn.setAttribute('aria-pressed', String(s.enabled));
     el.visibilityBtn.title = s.enabled ? '隐藏会话歌词' : '显示会话歌词';
+    renderPosition(s);
     for (const input of document.querySelectorAll('input[data-setting]')) {
       const key = input.dataset.setting;
       const value = s[key];
@@ -691,6 +748,56 @@ function patchSettings(patch, dragging = false) {
   if (dragging) saveTimer = setTimeout(flushSettings, 100);
   else void flushSettings();
 }
+
+function customDock(x, y) {
+  const clamp = value => Math.max(0, Math.min(1, value));
+  return { dock: 'custom', dockX: clamp(x), dockY: clamp(y) };
+}
+
+function positionOf(s) {
+  if (s.dock === 'custom') return s;
+  return customDock(s.dock === 'left' ? 0 : s.dock === 'center' ? 0.5 : 1, 1);
+}
+
+function renderPosition(s) {
+  const { dockX, dockY } = positionOf(s);
+  el.dockHandle.style.left = `calc((100% - 68px) * ${dockX})`;
+  el.dockHandle.style.top = `calc((100% - 26px) * ${dockY})`;
+  el.dockLabel.textContent = { auto: '自动', center: '居中', left: '靠左', right: '靠右' }[s.dock]
+    || `${Math.round(dockX * 100)}% · ${Math.round(dockY * 100)}%`;
+}
+
+let grab;
+function previewPosition(event) {
+  const rect = el.dockMap.getBoundingClientRect();
+  return customDock(
+    (event.clientX - rect.left - grab.x) / Math.max(1, el.dockMap.clientWidth - el.dockHandle.offsetWidth),
+    (event.clientY - rect.top - grab.y) / Math.max(1, el.dockMap.clientHeight - el.dockHandle.offsetHeight),
+  );
+}
+el.dockMap.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  const handle = el.dockHandle.getBoundingClientRect();
+  grab = el.dockHandle.contains(event.target)
+    ? { x: event.clientX - handle.left + 1, y: event.clientY - handle.top + 1 }
+    : { x: handle.width / 2, y: handle.height / 2 };
+  el.dockMap.setPointerCapture(event.pointerId);
+  renderPosition(previewPosition(event));
+});
+el.dockMap.addEventListener('pointermove', event => {
+  if (el.dockMap.hasPointerCapture(event.pointerId)) renderPosition(previewPosition(event));
+});
+el.dockMap.addEventListener('pointerup', event => {
+  if (el.dockMap.hasPointerCapture(event.pointerId)) patchSettings(previewPosition(event));
+});
+el.dockMap.addEventListener('pointercancel', () => renderPosition(state.settings));
+el.dockHandle.addEventListener('keydown', event => {
+  const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (!delta) return;
+  event.preventDefault();
+  const { dockX, dockY } = positionOf(state.settings);
+  patchSettings(customDock(dockX + delta[0] * 0.02, dockY + delta[1] * 0.02), true);
+});
 
 function renderProviderChips() {
   for (const provider of state.providers) {

@@ -23,7 +23,7 @@ async function main() {
         { t: 4000, end: 7000, text: '风吹过长街' },
       ] };
       const media = { title: '慢慢', sourceLabel: '酷狗音乐', artist: '星幕计划', playing: false, posMs: 2300, endMs: 9000 };
-      window.fixture = { lyric, media, settings: { motion: 'off', translation: true, covers: true }, cache: { entries: 3 } };
+      window.fixture = { lyric, media, settings: { motion: 'off', translation: true, covers: true, hideWhenPaused: false }, cache: { entries: 3 } };
       window.send = payload => frame.contentWindow.postMessage({ tpi: 'host', ...payload }, '*');
       window.calls = [];
       window.onmessage = ({ data }) => {
@@ -32,7 +32,7 @@ async function main() {
         const { action, settings } = data.message;
         calls.push(data.message);
         if (settings) Object.assign(fixture.settings, settings);
-        const value = action === 'snapshot' ? fixture : action === 'settings:set' ? { settings: fixture.settings }
+        const value = action === 'snapshot' || action === 'playback' ? fixture : action === 'settings:set' ? { settings: fixture.settings }
           : action === 'cache:stats' ? fixture.cache
           : action === 'cache:clear' ? { ok: false, error: '清空失败' } : { ...lyric, ok: true };
         send({ type: 'reply', id: data.id, ok: !window.rejectSnapshot || action !== 'snapshot', value });
@@ -44,6 +44,19 @@ async function main() {
     await f.getByText('慢慢', { exact: true }).filter({ visible: true }).first().waitFor();
     const tab = name => f.locator('.tabs button[data-tab=' + name + ']');
     const opt = name => f.locator('input[data-setting=' + name + ']');
+    const handle = f.locator('#dockHandle');
+    const point = await handle.boundingBox();
+    await page.mouse.move(point.x + 15, point.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(point.x - 128, point.y - 36, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForFunction(() => fixture.settings.dock === 'custom');
+    const pos = await page.evaluate(() => fixture.settings);
+    assert.ok(pos.dockX < 0.7 && pos.dockX > 0 && pos.dockY < 0.5 && pos.dockY > 0);
+    await handle.press('ArrowLeft');
+    await page.waitForFunction(x => fixture.settings.dockX < x, pos.dockX);
+    await f.locator('button[data-dock="auto"]').click();
+    await page.waitForFunction(() => fixture.settings.dock === 'auto');
     await opt('translation').evaluate(el => {
       el.click();
       document.querySelector('input[data-setting=covers]').click();
@@ -120,6 +133,17 @@ async function main() {
     await card.waitFor({ state: 'visible' });
     await page.evaluate(() => send({ type: 'push', message: { type: 'settings', settings: { hideWhenPaused: true } } }));
     await card.waitFor({ state: 'hidden' });
+    await page.evaluate(() => {
+      fixture.settings.hideWhenPaused = true;
+      fixture.lyric.revision = 4;
+      send({ type: 'push', message: { type: 'tick', media: { ...fixture.media, playing: true } } });
+    });
+    await card.waitFor({ state: 'visible' });
+    // The player paused, but its single transition event was lost.
+    await card.waitFor({ state: 'hidden', timeout: 4300 });
+    await page.evaluate(() => send({ type: 'push', message: { type: 'settings', settings: { hideWhenPaused: false } } }));
+    await card.waitFor({ state: 'visible' });
+    assert.equal(await f.locator('body').evaluate(el => el.classList.contains('paused')), true);
     await page.setViewportSize({ width: 327, height: 240 });
     await page.evaluate(() => {
       window.mode = 'tune';

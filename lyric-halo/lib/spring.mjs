@@ -8,9 +8,13 @@ export function springStep(current, velocity, target, dt, options = {}) {
   return { value: next, velocity: nextVelocity };
 }
 
-export function dockPosition({ width, height, cardW, cardH, mode = 'auto', reserveTop = 72, reserveBottom = 140, margin = 20 }) {
+export function dockPosition({ width, height, cardW, cardH, mode = 'auto', dockX = 1, dockY = 1, reserveTop = 72, reserveBottom = 140, margin = 20 }) {
   const maxX = Math.max(margin, width - cardW - margin);
   const y = Math.max(reserveTop, height - reserveBottom - cardH);
+  if (mode === 'custom') return {
+    x: margin + (maxX - margin) * dockX,
+    y: reserveTop + (y - reserveTop) * dockY,
+  };
   const thread = Math.min(780, width * 0.62);
   const sideRoom = Math.max(0, (width - thread) / 2);
   const canDockSide = sideRoom >= cardW + margin;

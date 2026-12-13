@@ -172,7 +172,31 @@ body[data-motion="full"]:not(.paused) .eq i { animation-name: eq; animation-dura
 .ambient-card:has(.cover[hidden]) { padding-left: 18px; }
 
 /* Settings stay in a fixed frame. Only the current panel scrolls. */
-.tune { display: flex; justify-content: center; height: 100%; padding: 8px; }
+.tune { display: flex; justify-content: center; align-items: center; height: 100%; padding: 8px; }
+.position-map {
+  position: relative;
+  height: 86px;
+  border-radius: 10px;
+  border: 1px solid var(--hairline);
+  background: radial-gradient(circle, var(--hairline) 1px, transparent 1px) center / 12px 12px var(--subtle);
+  touch-action: none;
+  cursor: crosshair;
+}
+#dockHandle {
+  position: absolute;
+  width: 68px;
+  height: 26px;
+  border-radius: 15px;
+  color: var(--accent-text);
+  background: var(--island);
+  border: 1px solid var(--accent);
+  font-weight: 600;
+  box-shadow: 0 2px 5px #0001;
+  cursor: grab;
+  user-select: none;
+  transition: none;
+}
+#dockHandle:active { cursor: grabbing; }
 .player {
   position: relative;
   display: flex;

@@ -12,7 +12,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   karaoke: true,
   offsetMs: 0,
   providers: ['netease', 'qq', 'kugou'],
-  hideWhenPaused: false,
+  hideWhenPaused: true,
   showProgress: true,
   showProvider: true,
   allowAnyMedia: false,
@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   matchMode: 'fast',
   motion: 'subtle',
   dock: 'auto',
+  dockX: 1,
+  dockY: 1,
   style: 'capsule',
   covers: true,
 });
@@ -32,11 +34,13 @@ const ENUMS = {
   tone: ['light', 'auto'],
   matchMode: ['fast', 'accurate'],
   motion: ['full', 'subtle', 'off'],
-  dock: ['auto', 'center', 'left', 'right'],
+  dock: ['auto', 'center', 'left', 'right', 'custom'],
   style: ['capsule', 'card'],
 };
 
 const NUMBER_RANGES = {
+  dockX: [0, 1],
+  dockY: [0, 1],
   fontSize: [12, 64],
   fontWeight: [300, 900],
   offsetMs: [-60000, 60000],
